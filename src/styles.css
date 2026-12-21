@@ -63,3 +63,39 @@ h3 { margin: 4px 0 6px; font-size: 1.02rem; }
 .request-history { margin-top: 12px; }
 .request-history summary { cursor: pointer; color: #cbd5e1; padding: 6px 0; }
 .btn.danger-inline { border-color: #7f1d1d; color: #fca5a5; }
+
+/* Mobile: no horizontal scrolling anywhere */
+html, body { overflow-x: hidden; }
+.digest { overflow-wrap: anywhere; }
+.card, .suggestion-main { overflow-wrap: anywhere; }
+.row > * { min-width: 0; }
+.row .grow { min-width: 0; }
+.tabbar button { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .app { padding: 14px 12px 96px; }
+  /* Dashboard table becomes stacked cards */
+  .table-wrap { overflow-x: visible; border: 0; border-radius: 0; }
+  table { min-width: 0; width: 100%; display: block; }
+  thead { display: none; }
+  tbody { display: block; }
+  tbody tr {
+    display: block; background: #1e293b; border: 1px solid #334155;
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 10px;
+  }
+  tbody td {
+    display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    padding: 5px 0; border-bottom: 0; text-align: right;
+  }
+  tbody td::before {
+    content: attr(data-label); color: #94a3b8; font-size: .78rem;
+    text-transform: uppercase; letter-spacing: .05em; text-align: left; flex-shrink: 0;
+  }
+  tbody td.cell-item { display: block; text-align: left; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid #334155; overflow-wrap: anywhere; }
+  tbody td.cell-item::before { content: none; }
+  /* Filters stack full-width */
+  .row.wrap > input, .row.wrap > select { flex: 1 1 100%; }
+  /* Admin/Alerts rows wrap instead of overflowing */
+  .row { flex-wrap: wrap; }
+  .row .btn { flex: 1 1 auto; }
+}

@@ -9,6 +9,35 @@ const statusClass: Record<Status, string> = {
   OK: 'st-ok', 'ORDER NOW': 'st-order', CRITICAL: 'st-critical', STOCKOUT: 'st-stockout',
 };
 
+function matchesSearch(i: Item, search: string): boolean {
+  return !search
+    || `${i.description} ${i.line} ${i.station} ${i.id}`.toLowerCase().includes(search.toLowerCase());
+}
+
+// Shared tappable suggestion list (Report search, duplicate guard, Admin picker).
+function ItemSuggestionList({ items, onPick, emptyText }: {
+  items: Item[];
+  onPick: (item: Item) => void;
+  emptyText?: string;
+}) {
+  return (
+    <div className="suggestions">
+      {items.length === 0 && emptyText && <p className="suggestions-empty">{emptyText}</p>}
+      {items.map((i) => (
+        <button key={i.id} type="button" className="suggestion" onClick={() => onPick(i)}>
+          <span className="suggestion-main">
+            <strong>{i.description}</strong>
+            <span className="muted small">
+              {i.id} · {i.line}{i.station ? ` · ${i.station}` : ''} · avail {i.availQty} / min {i.minQty}
+            </span>
+          </span>
+          <span className={`pill ${statusClass[statusOf(i)]}`}>{statusOf(i)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
   const [unlocked, setUnlocked] = useState(() => sessionStorage.getItem('cst-unlocked') === '1');
   const [pin, setPin] = useState('');
@@ -175,9 +204,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
   const [reqDone, setReqDone] = useState<MaterialRequest | null>(null);
   const [reqErr, setReqErr] = useState('');
 
-  const visible = items.filter((i) =>
-    (!line || i.line === line) &&
-    (!search || `${i.description} ${i.line} ${i.station} ${i.id}`.toLowerCase().includes(search.toLowerCase())));
+  const visible = items.filter((i) => (!line || i.line === line) && matchesSearch(i, search));
   const selected = items.find((i) => i.id === itemId);
   const showSuggestions = suggestionsOpen && search.trim().length > 0 && !requestOpen;
   const suggestions = visible.slice(0, 8);
@@ -262,23 +289,10 @@ function ReportTab({ items, onSubmit, onRequest }: {
         />
       </label>
       {showSuggestions && (
-        <div className="suggestions">
-          {suggestions.length === 0 && <p className="suggestions-empty">No items match “{search.trim()}”</p>}
-          {suggestions.map((i) => (
-            <button
-              key={i.id} type="button" className="suggestion"
-              onClick={() => pickExisting(i)}
-            >
-              <span className="suggestion-main">
-                <strong>{i.description}</strong>
-                <span className="muted small">
-                  {i.line}{i.station ? ` · ${i.station}` : ''} · avail {i.availQty} / min {i.minQty}
-                </span>
-              </span>
-              <span className={`pill ${statusClass[statusOf(i)]}`}>{statusOf(i)}</span>
-            </button>
-          ))}
-        </div>
+        <ItemSuggestionList
+          items={suggestions} onPick={pickExisting}
+          emptyText={`No items match “${search.trim()}”`}
+        />
       )}
       <label>Line
         <select value={line} onChange={(e) => { setLine(e.target.value); setItemId(''); }}>
@@ -329,19 +343,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
             <div className="similar">
               <p className="small"><strong>Did you mean one of these?</strong>{' '}
                 <span className="muted">Tap to report against the existing item instead.</span></p>
-              <div className="suggestions">
-                {similar.map((i) => (
-                  <button key={i.id} type="button" className="suggestion" onClick={() => pickExisting(i)}>
-                    <span className="suggestion-main">
-                      <strong>{i.description}</strong>
-                      <span className="muted small">
-                        {i.id} · {i.line}{i.station ? ` · ${i.station}` : ''} · avail {i.availQty} / min {i.minQty}
-                      </span>
-                    </span>
-                    <span className={`pill ${statusClass[statusOf(i)]}`}>{statusOf(i)}</span>
-                  </button>
-                ))}
-              </div>
+              <ItemSuggestionList items={similar} onPick={pickExisting} />
             </div>
           )}
           <label>Line *
@@ -472,12 +474,12 @@ function DashboardTab({ items }: { items: Item[] }) {
           <tbody>
             {visible.map((i) => (
               <tr key={i.id}>
-                <td><strong>{i.description}</strong><br /><span className="muted small">{i.id} · {i.line}{i.station ? ` · ${i.station}` : ''}</span></td>
-                <td>{i.availQty} / {i.minQty}</td>
-                <td>{reorderPoint(i)}</td>
-                <td><span className={`pill ${statusClass[statusOf(i)]}`}>{statusOf(i)}</span></td>
-                <td>{suggestedOrderQty(i) || '—'}</td>
-                <td className="small">
+                <td className="cell-item"><strong>{i.description}</strong><br /><span className="muted small">{i.id} · {i.line}{i.station ? ` · ${i.station}` : ''}</span></td>
+                <td data-label="Avail / Min">{i.availQty} / {i.minQty}</td>
+                <td data-label="Reorder">{reorderPoint(i)}</td>
+                <td data-label="Status"><span className={`pill ${statusClass[statusOf(i)]}`}>{statusOf(i)}</span></td>
+                <td data-label="Order qty">{suggestedOrderQty(i) || '—'}</td>
+                <td className="small" data-label="Pipeline">
                   {i.qtyOnOrder > 0 ? `${i.qtyOnOrder} on order` : '—'}
                   {prAgeing(i) && <><br /><span className="warn-text">{prAgeing(i)}</span></>}
                 </td>
@@ -544,6 +546,8 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const [itemSearch, setItemSearch] = useState('');
+  const [itemSuggestionsOpen, setItemSuggestionsOpen] = useState(false);
   const [draft, setDraft] = useState<Item | null>(null);
   const [receiveQty, setReceiveQty] = useState('');
   const [msg, setMsg] = useState('');
@@ -577,6 +581,15 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
     setMsg('');
   }
 
+  const showItemSuggestions = itemSuggestionsOpen && itemSearch.trim().length > 0;
+  const itemSuggestions = items.filter((i) => matchesSearch(i, itemSearch)).slice(0, 8);
+
+  function pickFromSearch(i: Item) {
+    pick(i.id);
+    setItemSearch(i.description);
+    setItemSuggestionsOpen(false);
+  }
+
   return (
     <main>
       <h2>Admin</h2>
@@ -606,19 +619,34 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
         <button className="btn" onClick={async () => { await onSaveSettings(review); setMsg('Review dates saved.'); }}>Save review dates</button>
       </div>
 
-      <label>Edit item
-        <select value={selectedId} onChange={(e) => pick(e.target.value)}>
-          <option value="">Select item…</option>
-          {items.map((i) => <option key={i.id} value={i.id}>{i.id} — {i.line} · {i.description}</option>)}
-        </select>
+      <label>Search item to edit
+        <input
+          placeholder="e.g. NG-12, socket, seal…" value={itemSearch}
+          autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+          onChange={(e) => { setItemSearch(e.target.value); setItemSuggestionsOpen(true); }}
+        />
       </label>
+      {showItemSuggestions && (
+        <ItemSuggestionList
+          items={itemSuggestions} onPick={pickFromSearch}
+          emptyText={`No items match “${itemSearch.trim()}”`}
+        />
+      )}
+      {!showItemSuggestions && (
+        <label>Edit item
+          <select value={selectedId} onChange={(e) => pick(e.target.value)}>
+            <option value="">Select item…</option>
+            {items.map((i) => <option key={i.id} value={i.id}>{i.id} — {i.line} · {i.description}</option>)}
+          </select>
+        </label>
+      )}
       <button className="btn" onClick={() => {
         const item: Item = {
           id: nextItemId(items), sno: '', line: '', station: '', description: '',
           type: 'Standard', minQty: 1, availQty: 0, monthlyConsumption: 1, leadMonths: 2,
           qtyOnOrder: 0, prNumber: '', prDate: '', poNumber: '', poDate: '', expectedDate: '', notes: '',
         };
-        setSelectedId(''); setDraft(item);
+        setSelectedId(''); setItemSearch(''); setItemSuggestionsOpen(false); setDraft(item);
       }}>+ Add new item</button>
 
       {draft && (
