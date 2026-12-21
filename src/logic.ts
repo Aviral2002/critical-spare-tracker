@@ -1,4 +1,4 @@
-import type { Item, Status } from './types';
+import type { Item, MaterialRequest, Status } from './types';
 
 export const reorderPoint = (i: Item) => i.minQty + i.monthlyConsumption * i.leadMonths;
 export const targetQty = (i: Item) => reorderPoint(i) + i.monthlyConsumption;
@@ -74,3 +74,14 @@ export function shortageMessage(i: Item, reporter: string): string {
 
 export const waLink = (text: string) =>
   `https://wa.me/919044782623?text=${encodeURIComponent(text)}`;
+
+export function requestMessage(r: MaterialRequest): string {
+  return [
+    '*New material request — ME (PED)*',
+    `${r.description}${r.line ? ` (${r.line})` : ''}`,
+    `Qty needed ${r.qtyNeeded} · urgency ${r.urgency}`,
+    r.reporter ? `Requested by ${r.reporter}` : '',
+    r.remark ? `Remark: ${r.remark}` : '',
+    'Please approve it in the tracker Admin so it joins the spare list.',
+  ].filter(Boolean).join('\n');
+}

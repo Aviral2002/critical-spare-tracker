@@ -39,3 +39,29 @@ export interface Settings {
   lastReview: string;
   nextReview: string;
 }
+
+export type RequestUrgency = 'Normal' | 'Urgent' | 'Line stop risk';
+export type RequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MaterialRequest {
+  id: string;
+  description: string;
+  line: string;
+  qtyNeeded: number;
+  urgency: RequestUrgency;
+  reporter: string;
+  remark: string;
+  status: RequestStatus;
+  adminNote: string;
+  createdItemId: string;
+  createdAt: string;
+}
+
+export interface NewMaterialRequest {
+  description: string;
+  line: string;
+  qtyNeeded: number;
+  urgency: RequestUrgency;
+  reporter: string;
+  remark: string;
+}

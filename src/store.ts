@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Item, Movement, Settings } from './types';
+import type { Item, MaterialRequest, Movement, NewMaterialRequest, Settings } from './types';
 import { SEED_ITEMS } from './seed';
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -14,6 +14,7 @@ const supabase: SupabaseClient | null = DEMO_MODE ? null : createClient(url!, an
 const LS_ITEMS = 'cst-items-v1';
 const LS_MOVES = 'cst-movements-v1';
 const LS_SETTINGS = 'cst-settings-v1';
+const LS_REQUESTS = 'cst-requests-v1';
 
 export const DEFAULT_SETTINGS: Settings = { lastReview: '2026-11-10', nextReview: '2026-12-10' };
 
@@ -48,24 +49,37 @@ const toRow = (i: Item) => ({
   expected_date: i.expectedDate || null, notes: i.notes,
   updated_at: new Date().toISOString(), updated_by: i.updatedBy ?? '',
 });
+const requestFromRow = (r: any): MaterialRequest => ({
+  id: String(r.id), description: r.description ?? '', line: r.line ?? '',
+  qtyNeeded: r.qty_needed ?? 1, urgency: r.urgency ?? 'Normal',
+  reporter: r.reporter ?? '', remark: r.remark ?? '', status: r.status ?? 'pending',
+  adminNote: r.admin_note ?? '', createdItemId: r.created_item_id ?? '',
+  createdAt: r.created_at,
+});
 const moveFromRow = (r: any): Movement => ({
   id: String(r.id), itemId: r.item_id, itemName: r.item_name ?? '', line: r.line ?? '',
   oldQty: r.old_qty, newQty: r.new_qty, reporter: r.reporter ?? '',
   remark: r.remark ?? '', kind: r.kind ?? 'entry', createdAt: r.created_at,
 });
 
-export async function loadAll(): Promise<{ items: Item[]; movements: Movement[]; settings: Settings }> {
+export async function loadAll(): Promise<{
+  items: Item[]; movements: Movement[]; settings: Settings;
+  requests: MaterialRequest[]; requestsError: string;
+}> {
   if (DEMO_MODE) {
     return {
       items: lsGet<Item[]>(LS_ITEMS, SEED_ITEMS),
       movements: lsGet<Movement[]>(LS_MOVES, []),
       settings: lsGet<Settings>(LS_SETTINGS, DEFAULT_SETTINGS),
+      requests: lsGet<MaterialRequest[]>(LS_REQUESTS, []),
+      requestsError: '',
     };
   }
-  const [itemsRes, movesRes, settingsRes] = await Promise.all([
+  const [itemsRes, movesRes, settingsRes, requestsRes] = await Promise.all([
     supabase!.from('items').select('*').order('id'),
     supabase!.from('movements').select('*').order('created_at', { ascending: false }).limit(200),
     supabase!.from('settings').select('*').eq('id', 1).maybeSingle(),
+    supabase!.from('requests').select('*').order('created_at', { ascending: false }).limit(200),
   ]);
   if (itemsRes.error) throw new Error(itemsRes.error.message);
   return {
@@ -74,7 +88,87 @@ export async function loadAll(): Promise<{ items: Item[]; movements: Movement[];
     settings: settingsRes.data
       ? { lastReview: settingsRes.data.last_review ?? '', nextReview: settingsRes.data.next_review ?? '' }
       : DEFAULT_SETTINGS,
+    // If the requests migration has not been run yet, keep the tracker usable
+    // and surface a clear setup message instead of failing the whole load.
+    requests: requestsRes.error ? [] : (requestsRes.data ?? []).map(requestFromRow),
+    requestsError: requestsRes.error
+      ? 'New-material requests are not set up in Supabase yet — run supabase/requests.sql once in the SQL Editor.'
+      : '',
   };
+}
+
+export async function createRequest(
+  requests: MaterialRequest[], input: NewMaterialRequest,
+): Promise<{ requests: MaterialRequest[]; request: MaterialRequest }> {
+  if (DEMO_MODE) {
+    const request: MaterialRequest = {
+      ...input, id: crypto.randomUUID(), status: 'pending',
+      adminNote: '', createdItemId: '', createdAt: new Date().toISOString(),
+    };
+    const next = [request, ...requests];
+    lsSet(LS_REQUESTS, next);
+    return { requests: next, request };
+  }
+  const { data, error } = await supabase!.from('requests').insert({
+    description: input.description, line: input.line, qty_needed: input.qtyNeeded,
+    urgency: input.urgency, reporter: input.reporter, remark: input.remark,
+  }).select('*').single();
+  if (error) {
+    throw new Error(/requests|schema cache|does not exist/i.test(error.message)
+      ? 'Requests table not found — run supabase/requests.sql once in the Supabase SQL Editor, then try again.'
+      : error.message);
+  }
+  const request = requestFromRow(data);
+  return { requests: [request, ...requests], request };
+}
+
+async function updateRequestRow(request: MaterialRequest): Promise<void> {
+  if (DEMO_MODE) return;
+  const { error } = await supabase!.from('requests').update({
+    status: request.status, admin_note: request.adminNote || null,
+    created_item_id: request.createdItemId || null,
+  }).eq('id', Number(request.id));
+  if (error) throw new Error(error.message);
+}
+
+export function nextItemId(items: Item[]): string {
+  const max = items.reduce((m, i) => {
+    const n = Number(i.id.replace(/^CS-/, ''));
+    return Number.isFinite(n) ? Math.max(m, n) : m;
+  }, 0);
+  return `CS-${String(max + 1).padStart(3, '0')}`;
+}
+
+export async function approveRequest(
+  items: Item[], requests: MaterialRequest[], request: MaterialRequest,
+  defaults: { minQty: number; availQty: number; monthlyConsumption: number },
+): Promise<{ items: Item[]; requests: MaterialRequest[]; item: Item }> {
+  const item: Item = {
+    id: nextItemId(items), sno: '', line: request.line, station: '',
+    description: request.description, type: 'Standard',
+    minQty: defaults.minQty, availQty: defaults.availQty,
+    monthlyConsumption: defaults.monthlyConsumption, leadMonths: 2,
+    qtyOnOrder: 0, prNumber: '', prDate: '', poNumber: '', poDate: '',
+    expectedDate: '',
+    notes: `Added from new-material request by ${request.reporter || 'team'}${request.remark ? ` — ${request.remark}` : ''}`,
+    updatedAt: new Date().toISOString(), updatedBy: 'Aviral',
+  };
+  const nextItems = await saveItem(items, item);
+  const approved: MaterialRequest = { ...request, status: 'approved', createdItemId: item.id };
+  await updateRequestRow(approved);
+  const nextRequests = requests.map((r) => (r.id === request.id ? approved : r));
+  if (DEMO_MODE) lsSet(LS_REQUESTS, nextRequests);
+  return { items: nextItems, requests: nextRequests, item };
+}
+
+export async function rejectRequest(
+  requests: MaterialRequest[], request: MaterialRequest, note: string,
+): Promise<MaterialRequest[]> {
+  const rejected: MaterialRequest = { ...request, status: 'rejected', adminNote: note.trim() };
+  await updateRequestRow(rejected);
+  const next = requests.map((r) => (r.id === request.id ? rejected : r));
+  if (DEMO_MODE) lsSet(LS_REQUESTS, next);
+  return next;
 }
 
 export async function submitEntry(
@@ -156,5 +250,6 @@ export function resetDemo() {
     localStorage.removeItem(LS_ITEMS);
     localStorage.removeItem(LS_MOVES);
     localStorage.removeItem(LS_SETTINGS);
+    localStorage.removeItem(LS_REQUESTS);
   } catch { /* ignore */ }
 }
