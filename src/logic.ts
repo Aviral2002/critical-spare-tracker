@@ -1,4 +1,5 @@
 import type { Item, MaterialRequest, Status } from './types';
+import { makeT, statusLabel, urgencyLabel, type Lang } from './i18n';
 
 export const reorderPoint = (i: Item) => i.minQty + i.monthlyConsumption * i.leadMonths;
 export const targetQty = (i: Item) => reorderPoint(i) + i.monthlyConsumption;
@@ -16,40 +17,42 @@ export const STATUS_ORDER: Record<Status, number> = {
   STOCKOUT: 0, CRITICAL: 1, 'ORDER NOW': 2, OK: 3,
 };
 
-export function prAgeing(i: Item): string | null {
+export function prAgeing(i: Item, lang: Lang = 'en'): string | null {
+  const t = makeT(lang);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   if (i.expectedDate && i.qtyOnOrder > 0) {
     const exp = new Date(i.expectedDate + 'T00:00:00');
-    if (exp < today) return `PO overdue by ${Math.round((today.getTime() - exp.getTime()) / 86400000)}d`;
+    if (exp < today) return t('poOverdue', { days: Math.round((today.getTime() - exp.getTime()) / 86400000) });
   }
   if (i.prDate && !i.poDate) {
     const pr = new Date(i.prDate + 'T00:00:00');
     const days = Math.round((today.getTime() - pr.getTime()) / 86400000);
-    if (days > 7) return `PR pending ${days}d`;
+    if (days > 7) return t('prPending', { days });
   }
   return null;
 }
 
 /** Calm grouped digest Aviral approved — minimal emoji, one line per item. */
-export function buildDigest(items: Item[]): string {
+export function buildDigest(items: Item[], lang: Lang = 'en'): string {
+  const t = makeT(lang);
   const flagged = items.filter((i) => statusOf(i) !== 'OK');
   const urgent = flagged.filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL');
   const orderNow = flagged.filter((i) => statusOf(i) === 'ORDER NOW');
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   const lines: string[] = [
-    '*Critical Spare Alert — ME (PED)*',
-    `${date} · ${urgent.length} urgent · ${orderNow.length} to order · PR/PO lead time 2 months`,
+    t('digestTitle'),
+    t('digestSummary', { date, urgent: urgent.length, order: orderNow.length }),
   ];
   const fmt = (i: Item) =>
-    `• ${i.description} — avail ${i.availQty} / min ${i.minQty} · order ${suggestedOrderQty(i)}`;
+    t('digestLine', { description: i.description, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i) });
   if (urgent.length) {
-    lines.push('', '🔴 *Needs attention first*');
+    lines.push('', t('digestUrgentHead'));
     urgent
       .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)])
-      .forEach((i) => lines.push(`• ${i.description} (${i.line}) — avail ${i.availQty} / min ${i.minQty} · order ${suggestedOrderQty(i)}`));
+      .forEach((i) => lines.push(t('digestUrgentLine', { description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i) })));
   }
   if (orderNow.length) {
-    lines.push('', '🟡 *Order now — please raise PR*');
+    lines.push('', t('digestOrderHead'));
     const byLine = new Map<string, Item[]>();
     orderNow.forEach((i) => byLine.set(i.line, [...(byLine.get(i.line) ?? []), i]));
     [...byLine.entries()].sort().forEach(([line, list]) => {
@@ -58,30 +61,35 @@ export function buildDigest(items: Item[]): string {
         .forEach((i) => lines.push(fmt(i)));
     });
   }
-  if (!flagged.length) lines.push('', 'All spares OK. Nothing to order.');
-  lines.push('', 'Full details in the tracker.');
+  if (!flagged.length) lines.push('', t('digestAllOk'));
+  lines.push('', t('digestFooter'));
   return lines.join('\n');
 }
 
-export function shortageMessage(i: Item, reporter: string): string {
+export function shortageMessage(i: Item, reporter: string, lang: Lang = 'en'): string {
+  const t = makeT(lang);
   return [
-    '*Critical Spare Alert — ME (PED)*',
+    t('digestTitle'),
     `${i.description} (${i.line}${i.station ? ' · ' + i.station : ''})`,
-    `Avail ${i.availQty} / min ${i.minQty} · status ${statusOf(i)} · suggested order ${suggestedOrderQty(i)}`,
-    reporter ? `Reported by ${reporter}` : '',
+    t('shortageDetail', {
+      avail: i.availQty, min: i.minQty,
+      status: statusLabel(lang, statusOf(i)), qty: suggestedOrderQty(i),
+    }),
+    reporter ? t('reportedBy', { reporter }) : '',
   ].filter(Boolean).join('\n');
 }
 
 export const waLink = (text: string) =>
   `https://wa.me/919044782623?text=${encodeURIComponent(text)}`;
 
-export function requestMessage(r: MaterialRequest): string {
+export function requestMessage(r: MaterialRequest, lang: Lang = 'en'): string {
+  const t = makeT(lang);
   return [
-    '*New material request — ME (PED)*',
+    t('requestMsgTitle'),
     `${r.description}${r.line ? ` (${r.line})` : ''}`,
-    `Qty needed ${r.qtyNeeded} · urgency ${r.urgency}`,
-    r.reporter ? `Requested by ${r.reporter}` : '',
-    r.remark ? `Remark: ${r.remark}` : '',
-    'Please approve it in the tracker Admin so it joins the spare list.',
+    t('requestMsgDetail', { qty: r.qtyNeeded, urgency: urgencyLabel(lang, r.urgency) }),
+    r.reporter ? t('requestedBy', { reporter: r.reporter }) : '',
+    r.remark ? t('remarkLabel', { remark: r.remark }) : '',
+    t('requestMsgFooter'),
   ].filter(Boolean).join('\n');
 }
