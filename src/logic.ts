@@ -82,6 +82,12 @@ export function shortageMessage(i: Item, reporter: string, lang: Lang = 'en'): s
 export const waLink = (text: string) =>
   `https://wa.me/919044782623?text=${encodeURIComponent(text)}`;
 
+/** No recipient: WhatsApp opens its chat picker, so the sender chooses the
+ *  department group. This is the free, no-API route — a web page cannot post
+ *  into a WhatsApp group automatically. */
+export const waShareLink = (text: string) =>
+  `https://wa.me/?text=${encodeURIComponent(text)}`;
+
 export function requestMessage(r: MaterialRequest, lang: Lang = 'en'): string {
   const t = makeT(lang);
   return [

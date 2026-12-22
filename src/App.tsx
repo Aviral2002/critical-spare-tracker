@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Item, MaterialRequest, Movement, NewMaterialRequest, RequestUrgency, Settings, Status } from './types';
-import { buildDigest, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, waLink, STATUS_ORDER } from './logic';
+import { buildDigest, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, waLink, waShareLink, STATUS_ORDER } from './logic';
 import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
@@ -34,6 +34,123 @@ function LanguageToggle() {
 function StatusPill({ status }: { status: Status }) {
   const { lang } = useLang();
   return <span className={`pill ${statusClass[status]}`}>{statusLabel(lang, status)}</span>;
+}
+
+
+/** Strip leading zeros ("010" -> "10") while allowing an empty field. */
+function normalizeNumeric(raw: string): string | null {
+  if (!/^-?\d*\.?\d*$/.test(raw)) return null;
+  return raw.replace(/^(-?)0+(?=\d)/, '$1');
+}
+
+/**
+ * Numeric input that can actually be cleared: empty-string state while
+ * editing, select-all on focus, leading zeros stripped, numeric keyboard.
+ * (Plain <input type="number" value={0}> traps users into typing "010".)
+ */
+function NumInput({ value, onChange, className, placeholder }: {
+  value: number;
+  onChange: (n: number) => void;
+  className?: string;
+  placeholder?: string;
+}) {
+  const [text, setText] = useState(String(value));
+  const lastEmitted = useRef(value);
+  useEffect(() => {
+    if (value !== lastEmitted.current) {
+      lastEmitted.current = value;
+      setText(String(value));
+    }
+  }, [value]);
+  return (
+    <input
+      className={className} placeholder={placeholder}
+      type="text" inputMode="decimal" pattern="[0-9]*" autoComplete="off"
+      value={text}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => {
+        const next = normalizeNumeric(e.target.value);
+        if (next === null) return;
+        setText(next);
+        const n = next === '' || next === '-' || next === '.' ? 0 : Number(next);
+        if (Number.isFinite(n)) { lastEmitted.current = n; onChange(n); }
+      }}
+      onBlur={() => setText(String(value))}
+    />
+  );
+}
+
+/** Same treatment for fields whose state is already a string (qty entry). */
+function NumTextInput({ value, onChange, className, placeholder }: {
+  value: string;
+  onChange: (v: string) => void;
+  className?: string;
+  placeholder?: string;
+}) {
+  return (
+    <input
+      className={className} placeholder={placeholder}
+      type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off"
+      value={value}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => {
+        const next = normalizeNumeric(e.target.value);
+        if (next !== null) onChange(next);
+      }}
+    />
+  );
+}
+
+function fmtDate(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso + 'T00:00:00');
+  return Number.isNaN(d.getTime()) ? iso
+    : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** PR / PO / qty on order / expected delivery — visible to everyone. */
+function PipelineLine({ item, showEmpty = false }: { item: Item; showEmpty?: boolean }) {
+  const { lang, t } = useLang();
+  const parts: string[] = [];
+  if (item.prNumber) parts.push(t('pipelinePr', { value: item.prNumber }));
+  if (item.poNumber) parts.push(t('pipelinePo', { value: item.poNumber }));
+  if (item.qtyOnOrder > 0) parts.push(t('onOrder', { qty: item.qtyOnOrder }));
+  if (item.expectedDate) parts.push(t('expectedOn', { date: fmtDate(item.expectedDate) }));
+  const ageing = prAgeing(item, lang);
+  if (!parts.length && !ageing) return showEmpty ? <span className="muted">{t('noPipeline')}</span> : <>—</>;
+  return (
+    <>
+      {parts.join(' · ')}
+      {ageing && <><br /><span className="warn-text">{ageing}</span></>}
+    </>
+  );
+}
+
+/**
+ * Primary: share to the department WhatsApp group (chat picker, no API).
+ * Secondary: DM Aviral directly.
+ */
+function NotifyButtons({ text }: { text: string }) {
+  const { t } = useLang();
+  async function shareToGroup() {
+    // Native share sheet where available (lets them pick WhatsApp + group);
+    // otherwise wa.me with no recipient opens WhatsApp's own chat picker.
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; }
+      catch { /* user cancelled or share failed — fall through to wa.me */ }
+    }
+    window.open(waShareLink(text), '_blank', 'noreferrer');
+  }
+  return (
+    <div className="notify-actions">
+      <button type="button" className="btn whatsapp" onClick={shareToGroup}>
+        {t('shareToGroup')}
+      </button>
+      <a className="btn" href={waLink(text)} target="_blank" rel="noreferrer">
+        {t('notifyWhatsApp')}
+      </a>
+    </div>
+  );
 }
 
 function matchesSearch(i: Item, search: string): boolean {
@@ -186,7 +303,16 @@ function AppInner() {
           }}
         />
       )}
-      {!loading && tab === 'dashboard' && <DashboardTab items={items} />}
+      {!loading && tab === 'dashboard' && (
+        <DashboardTab
+          items={items} adminUnlocked={adminUnlocked}
+          onSaveItem={async (item) => setItems(await saveItem(items, item))}
+          onReceive={async (itemId, qty) => {
+            const r = await receiveStock(items, movements, itemId, qty, 'Aviral');
+            setItems(r.items); setMovements(r.movements);
+          }}
+        />
+      )}
       {!loading && tab === 'alerts' && <AlertsTab items={items} />}
       {!loading && tab === 'history' && <HistoryTab movements={movements} />}
       {!loading && tab === 'admin' && (
@@ -405,8 +531,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
           )}
           <div className="row">
             <label className="grow">{t('qtyNeeded')}
-              <input inputMode="numeric" type="number" min="1" step="1" value={reqQty}
-                onChange={(e) => setReqQty(e.target.value)} />
+              <NumTextInput value={reqQty} onChange={setReqQty} />
             </label>
             <label className="grow">{t('urgency')}
               <select value={reqUrgency} onChange={(e) => setReqUrgency(e.target.value as RequestUrgency)}>
@@ -436,9 +561,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
             <div className="card success">
               <p>{t('requestSent')} <strong>{reqDone.description}</strong> ({reqDone.line}) —{' '}
                 {t('requestSentDetail', { qty: reqDone.qtyNeeded, urgency: urgencyLabel(lang, reqDone.urgency) })}</p>
-              <a className="btn whatsapp" href={waLink(requestMessage(reqDone, lang))} target="_blank" rel="noreferrer">
-                {t('notifyWhatsApp')}
-              </a>
+              <NotifyButtons text={requestMessage(reqDone, lang)} />
               <div>
                 <button type="button" className="btn" onClick={() => {
                   setRequestOpen(false); setReqDone(null);
@@ -454,7 +577,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
         <>
           <div className="row">
             <label className="grow">{t('qtyRemaining')}
-              <input inputMode="numeric" type="number" min="0" value={qty} onChange={(e) => setQty(e.target.value)} />
+              <NumTextInput value={qty} onChange={setQty} />
             </label>
             <label className="grow">{t('yourName')}
               <input value={reporter} onChange={(e) => setReporter(e.target.value)} />
@@ -472,9 +595,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
               <p>{t('recorded')} <strong>{done.description}</strong> — {t('availNow', { avail: done.availQty, min: done.minQty })}{' '}
                 <StatusPill status={statusOf(done)} /></p>
               {statusOf(done) !== 'OK' && (
-                <a className="btn whatsapp" href={waLink(shortageMessage(done, reporter, lang))} target="_blank" rel="noreferrer">
-                  {t('notifyWhatsApp')}
-                </a>
+                <NotifyButtons text={shortageMessage(done, reporter, lang)} />
               )}
             </div>
           )}
@@ -484,20 +605,28 @@ function ReportTab({ items, onSubmit, onRequest }: {
   );
 }
 
-function DashboardTab({ items }: { items: Item[] }) {
+function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
+  items: Item[];
+  adminUnlocked: boolean;
+  onSaveItem: (item: Item) => Promise<void>;
+  onReceive: (itemId: string, qty: number) => Promise<void>;
+}) {
   const { lang, t } = useLang();
   const lines = useMemo(() => [...new Set(items.map((i) => i.line))].sort(), [items]);
   const [line, setLine] = useState('');
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState('');
   const visible = items
     .filter((i) => (!line || i.line === line) && (!status || statusOf(i) === status) &&
       (!search || `${i.description} ${i.line} ${i.station} ${i.id}`.toLowerCase().includes(search.toLowerCase())))
     .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)] || a.line.localeCompare(b.line));
+  const selected = items.find((i) => i.id === selectedId) ?? null;
 
   return (
     <main>
       <h2>{t('dashboardTitle')}</h2>
+      <p className="muted small">{adminUnlocked ? t('tapItemAdmin') : t('tapItemDetails')}</p>
       <div className="row wrap">
         <input
           className="grow" placeholder={t('searchPlaceholderShort')} value={search}
@@ -520,15 +649,14 @@ function DashboardTab({ items }: { items: Item[] }) {
           <thead><tr><th>{t('colItem')}</th><th>{t('colAvailMin')}</th><th>{t('colReorder')}</th><th>{t('colStatus')}</th><th>{t('colOrderQty')}</th><th>{t('colPipeline')}</th></tr></thead>
           <tbody>
             {visible.map((i) => (
-              <tr key={i.id}>
+              <tr key={i.id} className="clickable-row" onClick={() => setSelectedId(i.id)}>
                 <td className="cell-item"><strong>{i.description}</strong><br /><span className="muted small">{i.id} · {i.line}{i.station ? ` · ${i.station}` : ''}</span></td>
                 <td data-label={t('colAvailMin')}>{i.availQty} / {i.minQty}</td>
                 <td data-label={t('colReorder')}>{reorderPoint(i)}</td>
                 <td data-label={t('colStatus')}><StatusPill status={statusOf(i)} /></td>
                 <td data-label={t('colOrderQty')}>{suggestedOrderQty(i) || '—'}</td>
-                <td className="small" data-label={t('colPipeline')}>
-                  {i.qtyOnOrder > 0 ? t('onOrder', { qty: i.qtyOnOrder }) : '—'}
-                  {prAgeing(i, lang) && <><br /><span className="warn-text">{prAgeing(i, lang)}</span></>}
+                <td className="small pipeline-cell" data-label={t('colPipeline')}>
+                  <PipelineLine item={i} />
                 </td>
               </tr>
             ))}
@@ -536,7 +664,108 @@ function DashboardTab({ items }: { items: Item[] }) {
         </table>
       </div>
       <p className="muted small">{t('itemsOf', { visible: visible.length, total: items.length })}</p>
+      {selected && (
+        <ItemDetailModal
+          key={selected.id}
+          item={selected} adminUnlocked={adminUnlocked}
+          onClose={() => setSelectedId('')}
+          onSaveItem={onSaveItem} onReceive={onReceive}
+        />
+      )}
     </main>
+  );
+}
+
+/**
+ * Tap an item on the dashboard: everyone sees details + PR/PO pipeline;
+ * admin (already unlocked) edits stock/pipeline and receives stock inline.
+ */
+function ItemDetailModal({ item, adminUnlocked, onClose, onSaveItem, onReceive }: {
+  item: Item;
+  adminUnlocked: boolean;
+  onClose: () => void;
+  onSaveItem: (item: Item) => Promise<void>;
+  onReceive: (itemId: string, qty: number) => Promise<void>;
+}) {
+  const { lang, t } = useLang();
+  const [draft, setDraft] = useState<Item>(item);
+  const [receiveQty, setReceiveQty] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const shown = adminUnlocked ? draft : item;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-sheet" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="row modal-head">
+          <div className="grow">
+            <strong>{item.description}</strong>
+            <p className="muted small">
+              {item.id} · {item.line}{item.station ? ` · ${item.station}` : ''}{' '}
+              <StatusPill status={statusOf(shown)} />
+            </p>
+          </div>
+          <button type="button" className="btn modal-close" onClick={onClose} aria-label={t('close')}>✕</button>
+        </div>
+
+        {!adminUnlocked && (
+          <>
+            <p className="small">
+              {t('colAvailMin')}: <strong>{item.availQty} / {item.minQty}</strong> ·{' '}
+              {t('colReorder')}: {reorderPoint(item)} ·{' '}
+              {t('colOrderQty')}: {suggestedOrderQty(item) || '—'}
+            </p>
+            <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={item} showEmpty /></p>
+            {item.notes && <p className="small muted">{item.notes}</p>}
+          </>
+        )}
+
+        {adminUnlocked && (
+          <>
+            <div className="grid2">
+              <label>{t('availQty')}<NumInput value={draft.availQty} onChange={(n) => setDraft({ ...draft, availQty: n })} /></label>
+              <label>{t('minQty')}<NumInput value={draft.minQty} onChange={(n) => setDraft({ ...draft, minQty: n })} /></label>
+              <label>{t('monthlyConsumption')}<NumInput value={draft.monthlyConsumption} onChange={(n) => setDraft({ ...draft, monthlyConsumption: n })} /></label>
+              <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
+              <label>{t('qtyOnOrder')}<NumInput value={draft.qtyOnOrder} onChange={(n) => setDraft({ ...draft, qtyOnOrder: n })} /></label>
+              <label>{t('expectedDelivery')}<input type="date" value={draft.expectedDate} onChange={(e) => setDraft({ ...draft, expectedDate: e.target.value })} /></label>
+              <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
+              <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
+              <label>{t('poNumber')}<input value={draft.poNumber} onChange={(e) => setDraft({ ...draft, poNumber: e.target.value })} /></label>
+              <label>{t('poDate')}<input type="date" value={draft.poDate} onChange={(e) => setDraft({ ...draft, poDate: e.target.value })} /></label>
+            </div>
+            <label>{t('notes')}<input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} /></label>
+            <p className="muted small">{t('draftSummary', { reorder: reorderPoint(draft), status: statusLabel(lang, statusOf(draft)), qty: suggestedOrderQty(draft) })}</p>
+            <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={draft} showEmpty /></p>
+            <button type="button" className="btn primary big" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try { await onSaveItem(draft); setMsg(t('itemSaved', { id: draft.id })); }
+              catch (e) { setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed')); }
+              finally { setBusy(false); }
+            }}>{t('saveItem')}</button>
+
+            <hr />
+            <strong>{t('receiveStock')}</strong>
+            <div className="row">
+              <NumTextInput className="grow" placeholder={t('qtyReceived')} value={receiveQty} onChange={setReceiveQty} />
+              <button type="button" className="btn" disabled={busy} onClick={async () => {
+                const q = Number(receiveQty);
+                if (!q || q <= 0) return setMsg(t('errReceivedQty'));
+                setBusy(true);
+                try {
+                  await onReceive(draft.id, q);
+                  setDraft({ ...draft, availQty: draft.availQty + q, qtyOnOrder: Math.max(0, draft.qtyOnOrder - q) });
+                  setReceiveQty(''); setMsg(t('receivedMsg', { qty: q, description: draft.description }));
+                } catch (e) {
+                  setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed'));
+                } finally { setBusy(false); }
+              }}>{t('receive')}</button>
+            </div>
+          </>
+        )}
+        {msg && <p className="muted">{msg}</p>}
+      </div>
+    </div>
   );
 }
 
@@ -549,12 +778,13 @@ function AlertsTab({ items }: { items: Item[] }) {
       <h2>{t('alertsTitle')}</h2>
       <p className="muted">{t('alertsIntro')}</p>
       <pre className="digest">{digest}</pre>
+      <NotifyButtons text={digest} />
       <div className="row">
         <button className="btn grow" onClick={async () => {
           try { await navigator.clipboard.writeText(digest); setCopied(true); } catch { setCopied(false); }
         }}>{copied ? t('copied') : t('copyDigest')}</button>
-        <a className="btn whatsapp grow center" href={waLink(digest)} target="_blank" rel="noreferrer">{t('sendToAviral')}</a>
       </div>
+      <p className="muted small">{t('shareNote')}</p>
     </main>
   );
 }
@@ -712,11 +942,11 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
                 <option value="Non-Standard">{lang === 'hi' ? 'गैर-मानक (Non-Standard)' : 'Non-Standard'}</option>
               </select>
             </label>
-            <label>{t('minQty')}<input type="number" value={draft.minQty} onChange={(e) => setDraft({ ...draft, minQty: Number(e.target.value) })} /></label>
-            <label>{t('availQty')}<input type="number" value={draft.availQty} onChange={(e) => setDraft({ ...draft, availQty: Number(e.target.value) })} /></label>
-            <label>{t('monthlyConsumption')}<input type="number" value={draft.monthlyConsumption} onChange={(e) => setDraft({ ...draft, monthlyConsumption: Number(e.target.value) })} /></label>
-            <label>{t('leadMonths')}<input type="number" value={draft.leadMonths} onChange={(e) => setDraft({ ...draft, leadMonths: Number(e.target.value) })} /></label>
-            <label>{t('qtyOnOrder')}<input type="number" value={draft.qtyOnOrder} onChange={(e) => setDraft({ ...draft, qtyOnOrder: Number(e.target.value) })} /></label>
+            <label>{t('minQty')}<NumInput value={draft.minQty} onChange={(n) => setDraft({ ...draft, minQty: n })} /></label>
+            <label>{t('availQty')}<NumInput value={draft.availQty} onChange={(n) => setDraft({ ...draft, availQty: n })} /></label>
+            <label>{t('monthlyConsumption')}<NumInput value={draft.monthlyConsumption} onChange={(n) => setDraft({ ...draft, monthlyConsumption: n })} /></label>
+            <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
+            <label>{t('qtyOnOrder')}<NumInput value={draft.qtyOnOrder} onChange={(n) => setDraft({ ...draft, qtyOnOrder: n })} /></label>
             <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
             <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
             <label>{t('poNumber')}<input value={draft.poNumber} onChange={(e) => setDraft({ ...draft, poNumber: e.target.value })} /></label>
@@ -733,8 +963,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           <hr />
           <strong>{t('receiveStock')}</strong>
           <div className="row">
-            <input className="grow" type="number" min="1" placeholder={t('qtyReceived')} value={receiveQty}
-              onChange={(e) => setReceiveQty(e.target.value)} />
+            <NumTextInput className="grow" placeholder={t('qtyReceived')} value={receiveQty} onChange={setReceiveQty} />
             <button className="btn" onClick={async () => {
               const q = Number(receiveQty);
               if (!q || q <= 0) return setMsg(t('errReceivedQty'));
@@ -821,12 +1050,9 @@ function PendingRequestCard({ request, onApprove, onReject, onMessage }: {
         </span>
       </p>
       <div className="grid2">
-        <label>{t('minQty')}<input type="number" min="0" value={minQty}
-          onChange={(e) => setMinQty(Number(e.target.value))} /></label>
-        <label>{t('availQty')}<input type="number" min="0" value={availQty}
-          onChange={(e) => setAvailQty(Number(e.target.value))} /></label>
-        <label>{t('monthlyConsumption')}<input type="number" min="0" value={monthlyConsumption}
-          onChange={(e) => setMonthlyConsumption(Number(e.target.value))} /></label>
+        <label>{t('minQty')}<NumInput value={minQty} onChange={setMinQty} /></label>
+        <label>{t('availQty')}<NumInput value={availQty} onChange={setAvailQty} /></label>
+        <label>{t('monthlyConsumption')}<NumInput value={monthlyConsumption} onChange={setMonthlyConsumption} /></label>
       </div>
       <p className="muted small">{t('approveHint')}</p>
       <div className="row wrap">

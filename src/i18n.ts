@@ -185,6 +185,16 @@ const en = {
   requestedBy: 'Requested by {reporter}',
   remarkLabel: 'Remark: {remark}',
   requestMsgFooter: 'Please approve it in the tracker Admin so it joins the spare list.',
+  shareToGroup: 'Share to WhatsApp group',
+  shareNote: 'Share opens WhatsApp’s chat picker — choose the department group. Automatic posting to a WhatsApp group is not possible without the paid WhatsApp API (unofficial bots risk a number ban), so this one tap is the free route.',
+  expectedOn: 'expected {date}',
+  pipelinePr: 'PR {value}',
+  pipelinePo: 'PO {value}',
+  noPipeline: 'No PR/PO yet',
+  tapItemAdmin: 'Tap any item to edit it here — stock, PR/PO, expected delivery, receive.',
+  tapItemDetails: 'Tap any item to see its details and PR/PO pipeline.',
+  itemDetails: 'Item details',
+  close: 'Close',
 };
 
 export type StringKey = keyof typeof en;
@@ -355,6 +365,16 @@ const hi: Record<StringKey, string> = {
   requestedBy: '{reporter} ने माँगा',
   remarkLabel: 'टिप्पणी: {remark}',
   requestMsgFooter: 'कृपया ट्रैकर के एडमिन में मंज़ूरी दें ताकि यह स्पेयर लिस्ट में जुड़ जाए।',
+  shareToGroup: 'WhatsApp ग्रुप में शेयर करें',
+  shareNote: 'शेयर करने पर WhatsApp की चैट सूची खुलेगी — विभाग का ग्रुप चुनें। पेड WhatsApp API के बिना ग्रुप में अपने-आप पोस्ट करना संभव नहीं है (गैर-आधिकारिक बॉट से नंबर बैन हो सकता है), इसलिए यह एक टैप ही मुफ़्त तरीका है।',
+  expectedOn: 'संभावित डिलीवरी {date}',
+  pipelinePr: 'PR {value}',
+  pipelinePo: 'PO {value}',
+  noPipeline: 'अभी कोई PR/PO नहीं',
+  tapItemAdmin: 'किसी भी आइटम पर टैप करके यहीं बदलें — स्टॉक, PR/PO, डिलीवरी तारीख, प्राप्ति।',
+  tapItemDetails: 'किसी भी आइटम पर टैप करके उसकी जानकारी और PR/PO पाइपलाइन देखें।',
+  itemDetails: 'आइटम की जानकारी',
+  close: 'बंद करें',
 };
 
 const STRINGS: Record<Lang, Record<StringKey, string>> = { en, hi };
