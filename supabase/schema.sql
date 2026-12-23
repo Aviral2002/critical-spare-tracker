@@ -171,3 +171,6 @@ grant usage, select on sequence public.requests_id_seq to anon;
 alter table public.requests
   add column if not exists monthly_consumption numeric
   check (monthly_consumption is null or monthly_consumption > 0);
+
+-- History fix (existing installs): see supabase/history-fix.sql — re-asserts
+-- movements read/insert policies + grants so the History page can load.

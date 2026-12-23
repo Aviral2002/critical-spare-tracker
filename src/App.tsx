@@ -5,7 +5,7 @@ import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
 } from './i18n';
-import { ADMIN_PIN, DEMO_MODE, DEPT_PIN, approveRequest, createRequest, loadAll, nextItemId, receiveStock, rejectRequest, resetDemo, saveItem, saveSettings, submitEntry } from './store';
+import { ADMIN_PIN, DEMO_MODE, DEPT_PIN, approveRequest, createRequest, loadAll, loadMovements, nextItemId, receiveStock, rejectRequest, resetDemo, saveItem, saveSettings, submitEntry } from './store';
 
 type Tab = 'report' | 'dashboard' | 'alerts' | 'history' | 'admin';
 
@@ -206,6 +206,7 @@ function AppInner() {
   const [tab, setTab] = useState<Tab>('report');
   const [items, setItems] = useState<Item[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
+  const [movementsError, setMovementsError] = useState('');
   const [settings, setSettings] = useState<Settings>({ lastReview: '', nextReview: '' });
   const [requests, setRequests] = useState<MaterialRequest[]>([]);
   const [requestsError, setRequestsError] = useState('');
@@ -216,7 +217,7 @@ function AppInner() {
   useEffect(() => {
     if (!unlocked) return;
     loadAll()
-      .then((d) => { setItems(d.items); setMovements(d.movements); setSettings(d.settings); setRequests(d.requests); setRequestsError(d.requestsError); })
+      .then((d) => { setItems(d.items); setMovements(d.movements); setMovementsError(d.movementsError); setSettings(d.settings); setRequests(d.requests); setRequestsError(d.requestsError); })
       .catch((e) => setError(e instanceof Error ? localizeError(lang, e.message) : t('failedToLoad')))
       .finally(() => setLoading(false));
   }, [unlocked]);
@@ -254,6 +255,15 @@ function AppInner() {
       setUnlocked(true);
     } else setPinError(t('wrongPin'));
   }
+
+  const refreshHistory = async () => {
+    const r = await loadMovements();
+    setMovements(r.movements); setMovementsError(r.movementsError);
+  };
+  useEffect(() => {
+    if (unlocked && tab === 'history') { void refreshHistory(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlocked, tab]);
 
   const pendingRequests = requests.filter((r) => r.status === 'pending').length;
   const reviewOverdue = settings.nextReview && new Date(settings.nextReview) < new Date(new Date().toDateString());
@@ -306,7 +316,7 @@ function AppInner() {
       {!loading && tab === 'dashboard' && (
         <DashboardTab
           items={items} adminUnlocked={adminUnlocked}
-          onSaveItem={async (item) => setItems(await saveItem(items, item))}
+          onSaveItem={async (item) => { const r = await saveItem(items, item, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
           onReceive={async (itemId, qty) => {
             const r = await receiveStock(items, movements, itemId, qty, 'Aviral');
             setItems(r.items); setMovements(r.movements);
@@ -314,18 +324,18 @@ function AppInner() {
         />
       )}
       {!loading && tab === 'alerts' && <AlertsTab items={items} />}
-      {!loading && tab === 'history' && <HistoryTab movements={movements} />}
+      {!loading && tab === 'history' && <HistoryTab movements={movements} error={movementsError} onRefresh={refreshHistory} />}
       {!loading && tab === 'admin' && (
         <AdminTab
           items={items} settings={settings} requests={requests} requestsError={requestsError}
           adminUnlocked={adminUnlocked} onAdminUnlock={() => setAdminUnlocked(true)}
           onApproveRequest={async (request, defaults) => {
-            const r = await approveRequest(items, requests, request, defaults);
-            setItems(r.items); setRequests(r.requests);
+            const r = await approveRequest(items, requests, request, defaults, movements);
+            setItems(r.items); setRequests(r.requests); setMovements(r.movements); setMovementsError('');
             return r.item;
           }}
           onRejectRequest={async (request, note) => setRequests(await rejectRequest(requests, request, note))}
-          onSaveItem={async (item) => setItems(await saveItem(items, item))}
+          onSaveItem={async (item) => { const r = await saveItem(items, item, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
           onReceive={async (itemId, qty) => {
             const r = await receiveStock(items, movements, itemId, qty, 'Aviral');
             setItems(r.items); setMovements(r.movements);
@@ -811,12 +821,22 @@ function AlertsTab({ items }: { items: Item[] }) {
   );
 }
 
-function HistoryTab({ movements }: { movements: Movement[] }) {
+function HistoryTab({ movements, error, onRefresh }: {
+  movements: Movement[]; error: string; onRefresh: () => Promise<void>;
+}) {
   const { lang, t } = useLang();
+  const [refreshing, setRefreshing] = useState(false);
   return (
     <main>
-      <h2>{t('historyTitle')}</h2>
-      {!movements.length && <p className="muted">{t('historyEmpty')}</p>}
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2>{t('historyTitle')}</h2>
+        <button type="button" className="btn" disabled={refreshing} onClick={async () => {
+          setRefreshing(true);
+          try { await onRefresh(); } finally { setRefreshing(false); }
+        }}>{refreshing ? t('loading') : t('historyRefresh')}</button>
+      </div>
+      {error && <p className="err banner">{error}</p>}
+      {!error && !movements.length && <p className="muted">{t('historyEmpty')}</p>}
       {movements.map((m) => (
         <div className="card" key={m.id}>
           <strong>{m.itemName}</strong> <span className="muted small">{m.itemId} · {m.line}</span>

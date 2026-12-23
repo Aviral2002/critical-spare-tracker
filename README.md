@@ -137,3 +137,11 @@ alter table public.requests
 (`supabase/requests-monthly-consumption.sql`.) Until it is run, requests
 still work — the consumption value is tagged into the remark and parsed
 back by the app, so Admin pre-fill and WhatsApp notify are unaffected.
+
+## Update7: History page fix (existing live project)
+
+History now refreshes every time the tab is opened (plus a Refresh button),
+load errors are shown instead of a blank page, and admin edits / PR-PO
+updates / approvals are logged alongside reports and receipts. If History
+still shows a load error, run `supabase/history-fix.sql` once in the
+Supabase SQL Editor (re-asserts movements policies + grants).

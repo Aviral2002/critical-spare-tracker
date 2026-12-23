@@ -111,8 +111,9 @@ const en = {
   sendToAviral: 'Send to Aviral',
   // History
   historyTitle: 'History',
-  historyEmpty: 'No entries yet. Team reports will appear here.',
+  historyEmpty: 'No entries yet. Reports, receipts, admin edits and PR/PO updates will appear here.',
   historyBy: 'by {reporter}',
+  historyRefresh: '↻ Refresh',
   // Admin
   adminTitle: 'Admin',
   adminIntro: 'Master data, consumption and PR/PO pipeline — Aviral only.',
@@ -301,8 +302,9 @@ const hi: Record<StringKey, string> = {
   copied: 'कॉपी हो गया ✓',
   sendToAviral: 'अविरल को भेजें',
   historyTitle: 'हिस्ट्री',
-  historyEmpty: 'अभी कोई एंट्री नहीं है। टीम की रिपोर्ट यहाँ दिखेगी।',
+  historyEmpty: 'अभी कोई एंट्री नहीं है। रिपोर्ट, प्राप्ति, एडमिन बदलाव और PR/PO अपडेट यहाँ दिखेंगे।',
   historyBy: '{reporter} द्वारा',
+  historyRefresh: '↻ रिफ़्रेश',
   adminTitle: 'एडमिन',
   adminIntro: 'मास्टर डेटा, खपत और PR/PO पाइपलाइन — केवल अविरल के लिए।',
   adminPin: 'एडमिन PIN',

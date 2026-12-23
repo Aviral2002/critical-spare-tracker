@@ -74,29 +74,60 @@ const moveFromRow = (r: any): Movement => ({
   remark: r.remark ?? '', kind: r.kind ?? 'entry', createdAt: r.created_at,
 });
 
+export async function loadMovements(): Promise<{ movements: Movement[]; movementsError: string }> {
+  if (DEMO_MODE) return { movements: lsGet<Movement[]>(LS_MOVES, []), movementsError: '' };
+  const { data, error } = await supabase!.from('movements')
+    .select('*').order('created_at', { ascending: false }).limit(200);
+  if (error) {
+    // Do NOT swallow this: a missing grant/policy on movements used to show
+    // as a silently empty History page.
+    return {
+      movements: [],
+      movementsError: `History could not load (${error.message}). Run supabase/history-fix.sql once in the Supabase SQL Editor, then tap Refresh.`,
+    };
+  }
+  return { movements: (data ?? []).map(moveFromRow), movementsError: '' };
+}
+
+async function insertMovement(m: Omit<Movement, 'id' | 'createdAt'>): Promise<Movement> {
+  const { data, error } = await supabase!.from('movements').insert({
+    item_id: m.itemId, item_name: m.itemName, line: m.line,
+    old_qty: m.oldQty, new_qty: m.newQty, reporter: m.reporter,
+    remark: m.remark, kind: m.kind,
+  }).select('*').single();
+  if (error || !data) {
+    throw new Error(
+      `Saved, but history entry failed (${error?.message ?? 'no row returned'}). ` +
+      'Run supabase/history-fix.sql once in the Supabase SQL Editor.');
+  }
+  return moveFromRow(data);
+}
+
 export async function loadAll(): Promise<{
-  items: Item[]; movements: Movement[]; settings: Settings;
+  items: Item[]; movements: Movement[]; movementsError: string; settings: Settings;
   requests: MaterialRequest[]; requestsError: string;
 }> {
   if (DEMO_MODE) {
     return {
       items: lsGet<Item[]>(LS_ITEMS, SEED_ITEMS),
       movements: lsGet<Movement[]>(LS_MOVES, []),
+      movementsError: '',
       settings: lsGet<Settings>(LS_SETTINGS, DEFAULT_SETTINGS),
       requests: lsGet<MaterialRequest[]>(LS_REQUESTS, []),
       requestsError: '',
     };
   }
-  const [itemsRes, movesRes, settingsRes, requestsRes] = await Promise.all([
+  const [itemsRes, moves, settingsRes, requestsRes] = await Promise.all([
     supabase!.from('items').select('*').order('id'),
-    supabase!.from('movements').select('*').order('created_at', { ascending: false }).limit(200),
+    loadMovements(),
     supabase!.from('settings').select('*').eq('id', 1).maybeSingle(),
     supabase!.from('requests').select('*').order('created_at', { ascending: false }).limit(200),
   ]);
   if (itemsRes.error) throw new Error(itemsRes.error.message);
   return {
     items: (itemsRes.data ?? []).map(fromRow),
-    movements: (movesRes.data ?? []).map(moveFromRow),
+    movements: moves.movements,
+    movementsError: moves.movementsError,
     settings: settingsRes.data
       ? { lastReview: settingsRes.data.last_review ?? '', nextReview: settingsRes.data.next_review ?? '' }
       : DEFAULT_SETTINGS,
@@ -165,7 +196,8 @@ export function nextItemId(items: Item[]): string {
 export async function approveRequest(
   items: Item[], requests: MaterialRequest[], request: MaterialRequest,
   defaults: { minQty: number; availQty: number; monthlyConsumption: number },
-): Promise<{ items: Item[]; requests: MaterialRequest[]; item: Item }> {
+  movements: Movement[] = [],
+): Promise<{ items: Item[]; requests: MaterialRequest[]; item: Item; movements: Movement[] }> {
   const item: Item = {
     id: nextItemId(items), sno: '', line: request.line, station: '',
     description: request.description, type: 'Standard',
@@ -176,12 +208,16 @@ export async function approveRequest(
     notes: `Added from new-material request by ${request.reporter || 'team'}${request.remark ? ` — ${request.remark}` : ''}`,
     updatedAt: new Date().toISOString(), updatedBy: 'Aviral',
   };
-  const nextItems = await saveItem(items, item);
+  const saved = await saveItem(items, item, movements, {
+    reporter: 'Aviral',
+    remark: `Approved new-material request by ${request.reporter || 'team'} (needed ${request.qtyNeeded}, consumption ${defaults.monthlyConsumption}/month)`,
+  });
+  const nextItems = saved.items;
   const approved: MaterialRequest = { ...request, status: 'approved', createdItemId: item.id };
   await updateRequestRow(approved);
   const nextRequests = requests.map((r) => (r.id === request.id ? approved : r));
   if (DEMO_MODE) lsSet(LS_REQUESTS, nextRequests);
-  return { items: nextItems, requests: nextRequests, item };
+  return { items: nextItems, requests: nextRequests, item, movements: saved.movements };
 }
 
 export async function rejectRequest(
@@ -219,14 +255,53 @@ export async function submitEntry(
   return { items: fresh.items, movements: fresh.movements, item: fresh.items.find((i) => i.id === itemId)! };
 }
 
-export async function saveItem(items: Item[], item: Item): Promise<Item[]> {
-  const next = items.some((i) => i.id === item.id)
-    ? items.map((i) => (i.id === item.id ? item : i))
-    : [...items, item];
-  if (DEMO_MODE) { lsSet(LS_ITEMS, next); return next; }
+const DIFF_FIELDS: [keyof Item, string][] = [
+  ['description', 'name'], ['line', 'line'], ['station', 'station'],
+  ['availQty', 'avail'], ['minQty', 'min'], ['monthlyConsumption', 'consumption/month'],
+  ['leadMonths', 'lead months'], ['qtyOnOrder', 'qty on order'],
+  ['prNumber', 'PR'], ['prDate', 'PR date'], ['poNumber', 'PO'], ['poDate', 'PO date'],
+  ['expectedDate', 'expected delivery'], ['notes', 'notes'],
+];
+
+export async function saveItem(
+  items: Item[], item: Item, movements: Movement[] = [],
+  opts: { reporter?: string; remark?: string } = {},
+): Promise<{ items: Item[]; movements: Movement[] }> {
+  const prev = items.find((i) => i.id === item.id);
+  const next = prev ? items.map((i) => (i.id === item.id ? item : i)) : [...items, item];
+  // Build a human-readable change summary so admin edits, PR/PO updates and
+  // approvals all show up in History (previously saveItem logged nothing).
+  let remark = opts.remark ?? '';
+  if (!remark) {
+    if (!prev) remark = `Item added (avail ${item.availQty}, min ${item.minQty}, consumption ${item.monthlyConsumption}/month)`;
+    else {
+      const changes = DIFF_FIELDS
+        .filter(([k]) => String(prev[k] ?? '') !== String(item[k] ?? ''))
+        .map(([k, label]) => `${label}: ${prev[k] || '—'} → ${item[k] || '—'}`);
+      remark = changes.length ? `Admin edit — ${changes.join('; ')}` : '';
+    }
+  }
+  if (!remark) { // nothing actually changed: save silently, no history noise
+    if (DEMO_MODE) { lsSet(LS_ITEMS, next); return { items: next, movements }; }
+    const { error } = await supabase!.from('items').upsert(toRow(item));
+    if (error) throw new Error(error.message);
+    return { items: next, movements };
+  }
+  const moveDraft: Omit<Movement, 'id' | 'createdAt'> = {
+    itemId: item.id, itemName: item.description, line: item.line,
+    oldQty: prev?.availQty ?? 0, newQty: item.availQty,
+    reporter: opts.reporter ?? item.updatedBy ?? 'Aviral', remark, kind: 'correction',
+  };
+  if (DEMO_MODE) {
+    const move: Movement = { ...moveDraft, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
+    const nextMoves = [move, ...movements];
+    lsSet(LS_ITEMS, next); lsSet(LS_MOVES, nextMoves);
+    return { items: next, movements: nextMoves };
+  }
   const { error } = await supabase!.from('items').upsert(toRow(item));
   if (error) throw new Error(error.message);
-  return next;
+  const move = await insertMovement(moveDraft); // throws with SQL hint if history insert fails
+  return { items: next, movements: [move, ...movements] };
 }
 
 export async function receiveStock(
@@ -251,11 +326,12 @@ export async function receiveStock(
   else {
     const { error } = await supabase!.from('items').upsert(toRow(updated));
     if (error) throw new Error(error.message);
-    await supabase!.from('movements').insert({
-      item_id: itemId, item_name: item.description, line: item.line,
-      old_qty: item.availQty, new_qty: updated.availQty, reporter,
+    const saved = await insertMovement({
+      itemId, itemName: item.description, line: item.line,
+      oldQty: item.availQty, newQty: updated.availQty, reporter,
       remark: move.remark, kind: 'receipt',
     });
+    return { items: nextItems, movements: [saved, ...movements] };
   }
   return { items: nextItems, movements: nextMoves };
 }
