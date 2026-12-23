@@ -371,6 +371,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
   const [reqLine, setReqLine] = useState('');
   const [reqLineOther, setReqLineOther] = useState('');
   const [reqQty, setReqQty] = useState('');
+  const [reqConsumption, setReqConsumption] = useState('');
   const [reqUrgency, setReqUrgency] = useState<RequestUrgency>('Normal');
   const [reqRemark, setReqRemark] = useState('');
   const [reqBusy, setReqBusy] = useState(false);
@@ -436,12 +437,17 @@ function ReportTab({ items, onSubmit, onRequest }: {
     if (reqQty === '' || Number.isNaN(q) || q <= 0 || !Number.isInteger(q)) {
       return setReqErr(t('errQtyNeeded'));
     }
+    const consumption = Number(reqConsumption);
+    if (reqConsumption === '' || Number.isNaN(consumption) || consumption < 1) {
+      return setReqErr(t('errMonthlyConsumption'));
+    }
     if (!reporter.trim()) return setReqErr(t('errName'));
     setReqBusy(true);
     try {
       localStorage.setItem('cst-reporter', reporter.trim());
       const request = await onRequest({
         description: reqDescription.trim(), line: finalLine, qtyNeeded: q,
+        monthlyConsumption: consumption,
         urgency: reqUrgency, reporter: reporter.trim(), remark: reqRemark.trim(),
       });
       setReqDone(request);
@@ -541,6 +547,10 @@ function ReportTab({ items, onSubmit, onRequest }: {
               </select>
             </label>
           </div>
+          <label>{t('reqMonthlyConsumption')}
+            <NumTextInput value={reqConsumption} onChange={setReqConsumption} />
+            <span className="muted small">{t('reqMonthlyConsumptionHint')}</span>
+          </label>
           <label>{t('yourNameReq')}
             <input value={reporter} onChange={(e) => setReporter(e.target.value)} />
           </label>
@@ -560,12 +570,12 @@ function ReportTab({ items, onSubmit, onRequest }: {
           {reqDone && (
             <div className="card success">
               <p>{t('requestSent')} <strong>{reqDone.description}</strong> ({reqDone.line}) —{' '}
-                {t('requestSentDetail', { qty: reqDone.qtyNeeded, urgency: urgencyLabel(lang, reqDone.urgency) })}</p>
+                {t('requestSentDetail', { qty: reqDone.qtyNeeded, consumption: reqDone.monthlyConsumption ?? '—', urgency: urgencyLabel(lang, reqDone.urgency) })}</p>
               <NotifyButtons text={requestMessage(reqDone, lang)} />
               <div>
                 <button type="button" className="btn" onClick={() => {
                   setRequestOpen(false); setReqDone(null);
-                  setReqDescription(''); setReqQty(''); setReqRemark(''); setReqUrgency('Normal');
+                  setReqDescription(''); setReqQty(''); setReqConsumption(''); setReqRemark(''); setReqUrgency('Normal');
                 }}>{t('done')}</button>
               </div>
             </div>
@@ -1025,7 +1035,8 @@ function RequestsAdmin({ requests, requestsError, onApprove, onReject, onMessage
           {decided.map((r) => (
             <p className="small" key={r.id}>
               <span className={`pill ${r.status === 'approved' ? 'st-ok' : 'st-critical'}`}>{requestStatusLabel(lang, r.status)}</span>{' '}
-              <strong>{r.description}</strong> ({r.line}) · {t('qtyBy', { qty: r.qtyNeeded, reporter: r.reporter || '—' })} ·{' '}
+              <strong>{r.description}</strong> ({r.line}) · {t('qtyBy', { qty: r.qtyNeeded, reporter: r.reporter || '—' })}
+              {r.monthlyConsumption ? <> · {t('consumptionBy', { consumption: r.monthlyConsumption })}</> : null} ·{' '}
               {new Date(r.createdAt).toLocaleDateString('en-IN')}
               {r.createdItemId && <> · {t('addedAs', { id: r.createdItemId })}</>}
               {r.adminNote && <><br /><span className="muted">{t('noteLabel', { note: r.adminNote })}</span></>}
@@ -1047,7 +1058,7 @@ function PendingRequestCard({ request, onApprove, onReject, onMessage }: {
   const { lang, t } = useLang();
   const [minQty, setMinQty] = useState(1);
   const [availQty, setAvailQty] = useState(0);
-  const [monthlyConsumption, setMonthlyConsumption] = useState(1);
+  const [monthlyConsumption, setMonthlyConsumption] = useState(request.monthlyConsumption ?? 1);
   const [rejectNote, setRejectNote] = useState('');
   const [busy, setBusy] = useState(false);
   const urgencyClass = request.urgency === 'Line stop risk' ? 'st-critical'
@@ -1059,7 +1070,8 @@ function PendingRequestCard({ request, onApprove, onReject, onMessage }: {
         <span className={`pill ${urgencyClass}`}>{urgencyLabel(lang, request.urgency)}</span>
         <br />
         <span className="muted small">
-          {request.line} · {t('qtyNeededBy', { qty: request.qtyNeeded, reporter: request.reporter || '—' })} ·{' '}
+          {request.line} · {t('qtyNeededBy', { qty: request.qtyNeeded, reporter: request.reporter || '—' })}
+          {request.monthlyConsumption ? <> · {t('consumptionBy', { consumption: request.monthlyConsumption })}</> : null} ·{' '}
           {new Date(request.createdAt).toLocaleString('en-IN')}
           {request.remark && <><br />{request.remark}</>}
         </span>

@@ -94,6 +94,7 @@ export function requestMessage(r: MaterialRequest, lang: Lang = 'en'): string {
     t('requestMsgTitle'),
     `${r.description}${r.line ? ` (${r.line})` : ''}`,
     t('requestMsgDetail', { qty: r.qtyNeeded, urgency: urgencyLabel(lang, r.urgency) }),
+    r.monthlyConsumption ? t('requestMsgConsumption', { consumption: r.monthlyConsumption }) : '',
     r.reporter ? t('requestedBy', { reporter: r.reporter }) : '',
     r.remark ? t('remarkLabel', { remark: r.remark }) : '',
     t('requestMsgFooter'),

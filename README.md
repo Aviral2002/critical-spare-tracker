@@ -59,14 +59,24 @@ WhatsApp button (opens wa.me/919044782623 with the alert pre-filled).
 
 ## How it works
 
-- **Report**: search or Line → Item, qty remaining, name, remark. In live
+- **Report**: search or Line → Item, qty remaining, name, remark. If the
+  material/size is not listed (e.g. Mallet hammer 20mm when only 40mm
+  exists), "Item not in list? Request new material" sends a request with
+  description, line, qty needed, approx monthly consumption (required,
+  ≥1/month — sets the reorder point on approval) and urgency; similar existing items are
+  suggested while typing to prevent duplicates, and a WhatsApp notify
+  button appears after sending. In live
   mode this calls the `submit_entry` Postgres function (security definer),
   which updates stock and logs the movement atomically. If the item becomes
   ORDER NOW/CRITICAL/STOCKOUT, a one-tap WhatsApp notify button appears.
 - **Dashboard**: RAG counts, filter by line/status, search, suggested order
   qty = target − avail − on order.
 - **Alerts**: calm grouped-by-line digest, copy or WhatsApp send.
-- **Admin** (admin PIN): item master, monthly consumption, lead months,
+- **Admin** (admin PIN): new-material requests queue (approve creates the
+  item with the next CS number; min/avail/consumption editable inline,
+  defaults 1/0 and consumption pre-filled from the request, lead 2 months;
+  reject with optional note), item master,
+  monthly consumption, lead months,
   PR/PO pipeline with ageing flags (PR pending > 7 days, PO overdue),
   receive stock, monthly review dates with overdue flag.
 - **History**: every entry/receipt with who and when.
@@ -83,9 +93,13 @@ WhatsApp button (opens wa.me/919044782623 with the alert pre-filled).
   Upgrade path when wanted: Supabase Auth for the admin, restrict write
   policies to authenticated users, keep `submit_entry` for the team.
 - **Notifications** are one-tap WhatsApp (pre-filled message), not automatic
-  push — automatic WhatsApp to a personal number needs Meta's paid Business
-  API. Muse's 2-hourly Google Sheet monitoring keeps running in parallel
-  until you retire the sheet.
+  push. "Share to WhatsApp group" (primary) opens WhatsApp's chat picker /
+  the phone share sheet so the sender picks the department group — no API
+  needed; "Notify Aviral" DMs his personal number as a secondary option.
+  True automatic posting into a WhatsApp group is impossible without Meta's
+  paid WhatsApp Business API, and unofficial bot libraries risk the number
+  being banned. A free automatic alternative, if ever wanted, is a Telegram
+  bot posting to a Telegram group.
 - Monthly consumption values are estimates seeded from the sheet; set real
   ones in Admin per item and reorder points become trustworthy.
 - Verify flags carried from the sheet: RG-2 Socket 10mm values, the
@@ -99,3 +113,27 @@ npm install
 npm run dev            # http://localhost:5173
 npm run build          # production build into dist/
 ```
+
+## Update: new-material requests (existing live project)
+
+1. Supabase **SQL Editor → New query**: paste all of
+   `supabase/requests.sql`, Run (once). It creates the `requests` table
+   with RLS policies and anon grants. Fresh installs get it from
+   `schema.sql` automatically.
+2. Re-upload the changed `src/` files to GitHub; Vercel redeploys.
+   Until step 1 is done the tracker keeps working and the Admin requests
+   section shows a setup reminder instead of failing.
+
+## Update6: monthly consumption on requests (existing live project)
+
+Run once in Supabase **SQL Editor**:
+
+```sql
+alter table public.requests
+  add column if not exists monthly_consumption numeric
+  check (monthly_consumption is null or monthly_consumption > 0);
+```
+
+(`supabase/requests-monthly-consumption.sql`.) Until it is run, requests
+still work — the consumption value is tagged into the remark and parsed
+back by the app, so Admin pre-fill and WhatsApp notify are unaffected.

@@ -48,6 +48,8 @@ export interface MaterialRequest {
   description: string;
   line: string;
   qtyNeeded: number;
+  /** Approx usage per month; null for requests sent before update6. */
+  monthlyConsumption: number | null;
   urgency: RequestUrgency;
   reporter: string;
   remark: string;
@@ -61,6 +63,7 @@ export interface NewMaterialRequest {
   description: string;
   line: string;
   qtyNeeded: number;
+  monthlyConsumption: number;
   urgency: RequestUrgency;
   reporter: string;
   remark: string;

@@ -49,13 +49,25 @@ const toRow = (i: Item) => ({
   expected_date: i.expectedDate || null, notes: i.notes,
   updated_at: new Date().toISOString(), updated_by: i.updatedBy ?? '',
 });
-const requestFromRow = (r: any): MaterialRequest => ({
-  id: String(r.id), description: r.description ?? '', line: r.line ?? '',
-  qtyNeeded: r.qty_needed ?? 1, urgency: r.urgency ?? 'Normal',
-  reporter: r.reporter ?? '', remark: r.remark ?? '', status: r.status ?? 'pending',
-  adminNote: r.admin_note ?? '', createdItemId: r.created_item_id ?? '',
-  createdAt: r.created_at,
-});
+// Update6 fallback: until the monthly_consumption column is added in Supabase
+// (supabase/requests-monthly-consumption.sql), the value rides in the remark
+// as a trailing tag and is parsed back out here, so nothing is lost.
+const CONSUMPTION_TAG = /\s*\[Monthly consumption: ([0-9]*\.?[0-9]+)\/month\]\s*$/;
+const requestFromRow = (r: any): MaterialRequest => {
+  const rawRemark: string = r.remark ?? '';
+  const tag = rawRemark.match(CONSUMPTION_TAG);
+  const column = r.monthly_consumption == null ? null : Number(r.monthly_consumption);
+  return {
+    id: String(r.id), description: r.description ?? '', line: r.line ?? '',
+    qtyNeeded: r.qty_needed ?? 1,
+    monthlyConsumption: column ?? (tag ? Number(tag[1]) : null),
+    urgency: r.urgency ?? 'Normal',
+    reporter: r.reporter ?? '', remark: rawRemark.replace(CONSUMPTION_TAG, ''),
+    status: r.status ?? 'pending',
+    adminNote: r.admin_note ?? '', createdItemId: r.created_item_id ?? '',
+    createdAt: r.created_at,
+  };
+};
 const moveFromRow = (r: any): Movement => ({
   id: String(r.id), itemId: r.item_id, itemName: r.item_name ?? '', line: r.line ?? '',
   oldQty: r.old_qty, newQty: r.new_qty, reporter: r.reporter ?? '',
@@ -109,16 +121,27 @@ export async function createRequest(
     lsSet(LS_REQUESTS, next);
     return { requests: next, request };
   }
-  const { data, error } = await supabase!.from('requests').insert({
+  const base = {
     description: input.description, line: input.line, qty_needed: input.qtyNeeded,
     urgency: input.urgency, reporter: input.reporter, remark: input.remark,
-  }).select('*').single();
-  if (error) {
-    throw new Error(/requests|schema cache|does not exist/i.test(error.message)
-      ? 'Requests table not found — run supabase/requests.sql once in the Supabase SQL Editor, then try again.'
-      : error.message);
+  };
+  let { data, error } = await supabase!.from('requests')
+    .insert({ ...base, monthly_consumption: input.monthlyConsumption })
+    .select('*').single();
+  if (error && /monthly_consumption|schema cache|column/i.test(error.message)) {
+    // Column not added yet: keep the request working by tagging the remark;
+    // requestFromRow parses it back. Run supabase/requests-monthly-consumption.sql
+    // once to store it properly.
+    const tagged = `${input.remark ? input.remark + ' ' : ''}[Monthly consumption: ${input.monthlyConsumption}/month]`;
+    ({ data, error } = await supabase!.from('requests')
+      .insert({ ...base, remark: tagged }).select('*').single());
   }
-  const request = requestFromRow(data);
+  if (error || !data) {
+    throw new Error(error && /requests|schema cache|does not exist/i.test(error.message)
+      ? 'Requests table not found: run supabase/requests.sql once in the SQL Editor, then try again.'
+      : error?.message ?? 'Request failed');
+  }
+  const request = { ...requestFromRow(data), monthlyConsumption: input.monthlyConsumption };
   return { requests: [request, ...requests], request };
 }
 
