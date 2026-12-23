@@ -667,7 +667,7 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
       {selected && (
         <ItemDetailModal
           key={selected.id}
-          item={selected} adminUnlocked={adminUnlocked}
+          item={selected} lines={lines} adminUnlocked={adminUnlocked}
           onClose={() => setSelectedId('')}
           onSaveItem={onSaveItem} onReceive={onReceive}
         />
@@ -680,8 +680,9 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
  * Tap an item on the dashboard: everyone sees details + PR/PO pipeline;
  * admin (already unlocked) edits stock/pipeline and receives stock inline.
  */
-function ItemDetailModal({ item, adminUnlocked, onClose, onSaveItem, onReceive }: {
+function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onReceive }: {
   item: Item;
+  lines: string[];
   adminUnlocked: boolean;
   onClose: () => void;
   onSaveItem: (item: Item) => Promise<void>;
@@ -699,9 +700,9 @@ function ItemDetailModal({ item, adminUnlocked, onClose, onSaveItem, onReceive }
       <div className="modal-sheet" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="row modal-head">
           <div className="grow">
-            <strong>{item.description}</strong>
+            <strong>{shown.description || item.description}</strong>
             <p className="muted small">
-              {item.id} · {item.line}{item.station ? ` · ${item.station}` : ''}{' '}
+              {item.id} · {shown.line}{shown.station ? ` · ${shown.station}` : ''}{' '}
               <StatusPill status={statusOf(shown)} />
             </p>
           </div>
@@ -722,6 +723,14 @@ function ItemDetailModal({ item, adminUnlocked, onClose, onSaveItem, onReceive }
 
         {adminUnlocked && (
           <>
+            <label>{t('materialName')}<input value={draft.description} autoComplete="off" onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
+            <div className="grid2">
+              <label>{t('line')}
+                <input value={draft.line} list="cst-lines" autoComplete="off" onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
+                <datalist id="cst-lines">{lines.filter(Boolean).map((l) => <option key={l} value={l} />)}</datalist>
+              </label>
+              <label>{t('station')}<input value={draft.station} autoComplete="off" onChange={(e) => setDraft({ ...draft, station: e.target.value })} /></label>
+            </div>
             <div className="grid2">
               <label>{t('availQty')}<NumInput value={draft.availQty} onChange={(n) => setDraft({ ...draft, availQty: n })} /></label>
               <label>{t('minQty')}<NumInput value={draft.minQty} onChange={(n) => setDraft({ ...draft, minQty: n })} /></label>
@@ -738,8 +747,11 @@ function ItemDetailModal({ item, adminUnlocked, onClose, onSaveItem, onReceive }
             <p className="muted small">{t('draftSummary', { reorder: reorderPoint(draft), status: statusLabel(lang, statusOf(draft)), qty: suggestedOrderQty(draft) })}</p>
             <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={draft} showEmpty /></p>
             <button type="button" className="btn primary big" disabled={busy} onClick={async () => {
+              if (!draft.description.trim()) return setMsg(t('errNameRequired'));
+              const clean = { ...draft, description: draft.description.trim(), line: draft.line.trim(), station: draft.station.trim() };
+              setDraft(clean);
               setBusy(true);
-              try { await onSaveItem(draft); setMsg(t('itemSaved', { id: draft.id })); }
+              try { await onSaveItem(clean); setMsg(t('itemSaved', { id: clean.id })); }
               catch (e) { setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed')); }
               finally { setBusy(false); }
             }}>{t('saveItem')}</button>
@@ -935,7 +947,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           <div className="grid2">
             <label>{t('line')}<input value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} /></label>
             <label>{t('station')}<input value={draft.station} onChange={(e) => setDraft({ ...draft, station: e.target.value })} /></label>
-            <label>{t('description')}<input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
+            <label>{t('materialName')}<input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
             <label>{t('type')}
               <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
                 <option value="Standard">{lang === 'hi' ? 'मानक (Standard)' : 'Standard'}</option>
@@ -956,7 +968,10 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           <label>{t('notes')}<input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} /></label>
           <p className="muted small">{t('draftSummary', { reorder: reorderPoint(draft), status: statusLabel(lang, statusOf(draft)), qty: suggestedOrderQty(draft) })}</p>
           <button className="btn primary" onClick={async () => {
-            try { await onSaveItem(draft); setMsg(t('itemSaved', { id: draft.id })); }
+            if (!draft.description.trim()) { setMsg(t('errNameRequired')); return; }
+            const clean = { ...draft, description: draft.description.trim(), line: draft.line.trim(), station: draft.station.trim() };
+            setDraft(clean);
+            try { await onSaveItem(clean); setMsg(t('itemSaved', { id: clean.id })); }
             catch (e) { setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed')); }
           }}>{t('saveItem')}</button>
 
