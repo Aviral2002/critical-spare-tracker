@@ -222,6 +222,15 @@ function AppInner() {
       .finally(() => setLoading(false));
   }, [unlocked]);
 
+  const refreshHistory = async () => {
+    const r = await loadMovements();
+    setMovements(r.movements); setMovementsError(r.movementsError);
+  };
+  useEffect(() => {
+    if (unlocked && tab === 'history') { void refreshHistory(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlocked, tab]);
+
   const counts = useMemo(() => {
     const c: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
     items.forEach((i) => { c[statusOf(i)] += 1; });
@@ -255,15 +264,6 @@ function AppInner() {
       setUnlocked(true);
     } else setPinError(t('wrongPin'));
   }
-
-  const refreshHistory = async () => {
-    const r = await loadMovements();
-    setMovements(r.movements); setMovementsError(r.movementsError);
-  };
-  useEffect(() => {
-    if (unlocked && tab === 'history') { void refreshHistory(); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unlocked, tab]);
 
   const pendingRequests = requests.filter((r) => r.status === 'pending').length;
   const reviewOverdue = settings.nextReview && new Date(settings.nextReview) < new Date(new Date().toDateString());
