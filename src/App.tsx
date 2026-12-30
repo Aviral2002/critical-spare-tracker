@@ -286,12 +286,6 @@ function AppInner() {
         </span>
       </header>
 
-      <section className="counts">
-        <div className="count st-ok"><strong>{counts.OK}</strong><span>{t('countOk')}</span></div>
-        <div className="count st-order"><strong>{counts['ORDER NOW']}</strong><span>{t('countOrder')}</span></div>
-        <div className="count st-critical"><strong>{counts.CRITICAL}</strong><span>{t('countCritical')}</span></div>
-        <div className="count st-stockout"><strong>{counts.STOCKOUT}</strong><span>{t('countStockout')}</span></div>
-      </section>
       {reviewOverdue && (
         <p className="warn">{t('reviewOverdue', { date: settings.nextReview })}</p>
       )}
