@@ -642,6 +642,9 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
       (!search || `${i.description} ${i.line} ${i.station} ${i.id}`.toLowerCase().includes(search.toLowerCase())))
     .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)] || a.line.localeCompare(b.line));
   const selected = items.find((i) => i.id === selectedId) ?? null;
+  const listRef = useRef<HTMLDivElement>(null);
+  const [showBudget, setShowBudget] = useState(false);
+  const [showLines, setShowLines] = useState(false);
   const counts = useMemo(() => {
     const c: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
     items.forEach((i) => { c[statusOf(i)] += 1; });
@@ -669,16 +672,18 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
           <button key={st} type="button"
             className={`count ${statusClass[st]}${status === st ? ' selected' : ''}`}
             aria-pressed={status === st}
-            onClick={() => setStatus(status === st ? '' : st)}>
+            onClick={() => { setStatus(status === st ? '' : st); requestAnimationFrame(() => listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>
             <strong>{counts[st]}</strong><span>{statusLabel(lang, st)}</span>
           </button>
         ))}
       </section>
       <section className="card budget-card">
-        <div className="budget-head">
-          <span>{t('budgetTitle')}</span>
+        <button type="button" className="budget-head section-toggle" aria-expanded={showBudget}
+          onClick={() => setShowBudget(!showBudget)}>
+          <span>{t('budgetTitle')} {showBudget ? '▾' : '▸'}</span>
           <strong>{fmtRupees(budget.totalOrderValue)}</strong>
-        </div>
+        </button>
+        {showBudget && (<>
         <div className="budget-rows">
           <div><span>{t('budgetUrgent')}</span><strong>{fmtRupees(budget.urgentValue)}</strong></div>
           <div><span>{t('budgetOrderNow')}</span><strong>{fmtRupees(budget.orderNowValue)}</strong></div>
@@ -692,6 +697,7 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
         {budget.missingPriceCount > 0 && (
           <p className="warn-text small">{t('priceNotSet', { count: budget.missingPriceCount })}</p>
         )}
+        </>)}
       </section>
       {needsDecision.length > 0 && (
         <section className="card decision-card">
@@ -706,7 +712,11 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
         </section>
       )}
       <section className="card line-health">
-        <h3>{t('lineHealth')}</h3>
+        <button type="button" className="section-toggle" aria-expanded={showLines}
+          onClick={() => setShowLines(!showLines)}>
+          <h3>{t('lineHealth')} {showLines ? '▾' : '▸'}</h3>
+        </button>
+        {showLines && (<>
         {lineHealth.map(({ line: l, total, counts: c }) => (
           <div key={l} className="line-health-row">
             <span className="line-health-name">{l}</span>
@@ -724,8 +734,9 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
             </span>
           </div>
         ))}
+        </>)}
       </section>
-      <div className="row wrap">
+      <div className="row wrap" ref={listRef}>
         <input
           className="grow" placeholder={t('searchPlaceholderShort')} value={search}
           autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
