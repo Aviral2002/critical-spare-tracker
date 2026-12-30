@@ -4,12 +4,33 @@ import { makeT, statusLabel, urgencyLabel, type Lang } from './i18n';
 export const reorderPoint = (i: Item) => i.minQty + i.monthlyConsumption * i.leadMonths;
 export const targetQty = (i: Item) => reorderPoint(i) + i.monthlyConsumption;
 export const suggestedOrderQty = (i: Item) =>
-  Math.max(0, targetQty(i) - i.availQty - i.qtyOnOrder);
+  Math.ceil(Math.max(0, targetQty(i) - i.availQty - i.qtyOnOrder));
+
+/** Whole sets to order (price is per set); = pieces when piecesPerSet=1. */
+export const suggestedOrderSets = (i: Item) =>
+  (i.piecesPerSet || 1) > 1
+    ? Math.ceil(suggestedOrderQty(i) / i.piecesPerSet)
+    : suggestedOrderQty(i);
+
+/** Display number trimmed to at most 1 decimal (slow consumption). */
+export const fmtQty = (n: number) =>
+  Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
+
+/** Order qty for messages: '2 sets (8 pcs)' for set items, else pieces. */
+export function orderQtyLabel(i: Item, lang: Lang = 'en'): string {
+  const t = makeT(lang);
+  const sets = suggestedOrderSets(i);
+  return (i.piecesPerSet || 1) > 1
+    ? t('orderSets', { sets, pcs: sets * i.piecesPerSet })
+    : String(suggestedOrderQty(i));
+}
 
 export const coverDays = (i: Item): number | null =>
   i.monthlyConsumption > 0 ? Math.round((i.availQty / i.monthlyConsumption) * 30) : null;
-export const orderValue = (i: Item) => suggestedOrderQty(i) * (i.estPrice || 0);
-export const pipelineValue = (i: Item) => i.qtyOnOrder * (i.estPrice || 0);
+export const orderValue = (i: Item) => suggestedOrderSets(i) * (i.estPrice || 0);
+export const pipelineValue = (i: Item) =>
+  ((i.piecesPerSet || 1) > 1 ? Math.ceil(i.qtyOnOrder / i.piecesPerSet) : i.qtyOnOrder)
+  * (i.estPrice || 0);
 export const fmtRupees = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 
 export interface BudgetSummary {
@@ -73,12 +94,12 @@ export function buildDigest(items: Item[], lang: Lang = 'en'): string {
     t('digestSummary', { date, urgent: urgent.length, order: orderNow.length }),
   ];
   const fmt = (i: Item) =>
-    t('digestLine', { description: i.description, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i) });
+    t('digestLine', { description: i.description, avail: i.availQty, min: i.minQty, qty: orderQtyLabel(i, lang) });
   if (urgent.length) {
     lines.push('', t('digestUrgentHead'));
     urgent
       .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)])
-      .forEach((i) => lines.push(t('digestUrgentLine', { description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i) })));
+      .forEach((i) => lines.push(t('digestUrgentLine', { description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: orderQtyLabel(i, lang) })));
   }
   if (orderNow.length) {
     lines.push('', t('digestOrderHead'));
@@ -112,7 +133,7 @@ export function shortageMessage(i: Item, reporter: string, lang: Lang = 'en'): s
     `${i.description} (${i.line}${i.station ? ' · ' + i.station : ''})`,
     t('shortageDetail', {
       avail: i.availQty, min: i.minQty,
-      status: statusLabel(lang, statusOf(i)), qty: suggestedOrderQty(i),
+      status: statusLabel(lang, statusOf(i)), qty: orderQtyLabel(i, lang),
     }),
     reporter ? t('reportedBy', { reporter }) : '',
   ].filter(Boolean).join('\n');
@@ -169,7 +190,7 @@ export function buildManagerSummary(items: Item[], lang: Lang = 'en'): string {
   if (urgent.length) {
     lines.push('', t('digestUrgentHead'));
     urgent.forEach((i) => lines.push(t('digestUrgentLine', {
-      description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i),
+      description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: orderQtyLabel(i, lang),
     })));
   }
   lines.push('', t('digestFooter'));

@@ -17,7 +17,10 @@ export interface Item {
   poNumber: string;
   poDate: string;
   expectedDate: string;
+  /** Estimated price per SET (per piece when piecesPerSet=1). */
   estPrice: number;
+  /** Pieces in one orderable set; stock/min/consumption stay in pieces. */
+  piecesPerSet: number;
   notes: string;
   updatedAt?: string;
   updatedBy?: string;

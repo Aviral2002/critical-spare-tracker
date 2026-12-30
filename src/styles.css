@@ -154,3 +154,7 @@ header .row { align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .line-health-counts { flex: 0 0 auto; white-space: nowrap; }
 @media (max-width: 560px) { .line-health-name { flex-basis: 72px; } .budget-head strong { font-size: 1.35rem; } }
 .section-toggle{width:100%;background:none;border:none;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:0;display:flex;justify-content:space-between;align-items:center}
+.unit-toggle{display:inline-flex;border:1px solid #334155;border-radius:999px;overflow:hidden;background:#1e293b;flex-shrink:0}
+.unit-toggle button{background:none;color:#94a3b8;border:0;padding:7px 14px;font-size:.85rem;font-weight:700;cursor:pointer;min-height:36px}
+.unit-toggle button.active{background:#f59e0b;color:#111827}
+.unit-row{align-items:center;gap:.6rem;margin:.4rem 0}
