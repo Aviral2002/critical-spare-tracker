@@ -38,6 +38,7 @@ const fromRow = (r: any): Item => ({
   monthlyConsumption: r.monthly_consumption, leadMonths: r.lead_months,
   qtyOnOrder: r.qty_on_order, prNumber: r.pr_number ?? '', prDate: r.pr_date ?? '',
   poNumber: r.po_number ?? '', poDate: r.po_date ?? '', expectedDate: r.expected_date ?? '',
+  estPrice: Number(r.est_price ?? 0),
   notes: r.notes ?? '', updatedAt: r.updated_at ?? '', updatedBy: r.updated_by ?? '',
 });
 const toRow = (i: Item) => ({
@@ -46,7 +47,7 @@ const toRow = (i: Item) => ({
   monthly_consumption: i.monthlyConsumption, lead_months: i.leadMonths,
   qty_on_order: i.qtyOnOrder, pr_number: i.prNumber || null, pr_date: i.prDate || null,
   po_number: i.poNumber || null, po_date: i.poDate || null,
-  expected_date: i.expectedDate || null, notes: i.notes,
+  expected_date: i.expectedDate || null, est_price: i.estPrice ?? 0, notes: i.notes,
   updated_at: new Date().toISOString(), updated_by: i.updatedBy ?? '',
 });
 // Update6 fallback: until the monthly_consumption column is added in Supabase
@@ -204,7 +205,7 @@ export async function approveRequest(
     minQty: defaults.minQty, availQty: defaults.availQty,
     monthlyConsumption: defaults.monthlyConsumption, leadMonths: 2,
     qtyOnOrder: 0, prNumber: '', prDate: '', poNumber: '', poDate: '',
-    expectedDate: '',
+    expectedDate: '', estPrice: 0,
     notes: `Added from new-material request by ${request.reporter || 'team'}${request.remark ? ` — ${request.remark}` : ''}`,
     updatedAt: new Date().toISOString(), updatedBy: 'Aviral',
   };
@@ -260,7 +261,7 @@ const DIFF_FIELDS: [keyof Item, string][] = [
   ['availQty', 'avail'], ['minQty', 'min'], ['monthlyConsumption', 'consumption/month'],
   ['leadMonths', 'lead months'], ['qtyOnOrder', 'qty on order'],
   ['prNumber', 'PR'], ['prDate', 'PR date'], ['poNumber', 'PO'], ['poDate', 'PO date'],
-  ['expectedDate', 'expected delivery'], ['notes', 'notes'],
+  ['expectedDate', 'expected delivery'], ['estPrice', 'est. price ₹'], ['notes', 'notes'],
 ];
 
 export async function saveItem(

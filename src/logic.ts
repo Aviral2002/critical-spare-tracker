@@ -6,6 +6,35 @@ export const targetQty = (i: Item) => reorderPoint(i) + i.monthlyConsumption;
 export const suggestedOrderQty = (i: Item) =>
   Math.max(0, targetQty(i) - i.availQty - i.qtyOnOrder);
 
+export const coverDays = (i: Item): number | null =>
+  i.monthlyConsumption > 0 ? Math.round((i.availQty / i.monthlyConsumption) * 30) : null;
+export const orderValue = (i: Item) => suggestedOrderQty(i) * (i.estPrice || 0);
+export const pipelineValue = (i: Item) => i.qtyOnOrder * (i.estPrice || 0);
+export const fmtRupees = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
+
+export interface BudgetSummary {
+  urgentValue: number; orderNowValue: number; totalOrderValue: number;
+  pipelineTotal: number; missingPriceCount: number; byLine: [string, number][];
+}
+export function budgetSummary(items: Item[]): BudgetSummary {
+  let urgentValue = 0, orderNowValue = 0, pipelineTotal = 0, missingPriceCount = 0;
+  const lineMap = new Map<string, number>();
+  for (const i of items) {
+    const st = statusOf(i);
+    const v = orderValue(i);
+    if (st === 'STOCKOUT' || st === 'CRITICAL') urgentValue += v;
+    else if (st === 'ORDER NOW') orderNowValue += v;
+    pipelineTotal += pipelineValue(i);
+    if (st !== 'OK' && suggestedOrderQty(i) > 0 && !(i.estPrice > 0)) missingPriceCount += 1;
+    if (v > 0) lineMap.set(i.line, (lineMap.get(i.line) ?? 0) + v);
+  }
+  return {
+    urgentValue, orderNowValue, totalOrderValue: urgentValue + orderNowValue,
+    pipelineTotal, missingPriceCount,
+    byLine: [...lineMap.entries()].sort((a, b) => b[1] - a[1]),
+  };
+}
+
 export function statusOf(i: Item): Status {
   if (i.availQty <= 0) return 'STOCKOUT';
   if (i.availQty < i.minQty) return 'CRITICAL';
@@ -62,6 +91,16 @@ export function buildDigest(items: Item[], lang: Lang = 'en'): string {
     });
   }
   if (!flagged.length) lines.push('', t('digestAllOk'));
+  const budget = budgetSummary(items);
+  if (budget.totalOrderValue > 0) {
+    lines.push('', t('digestBudget', {
+      total: fmtRupees(budget.totalOrderValue),
+      urgent: fmtRupees(budget.urgentValue),
+      order: fmtRupees(budget.orderNowValue),
+    }));
+    if (budget.pipelineTotal > 0) lines.push(t('digestPipeline', { value: fmtRupees(budget.pipelineTotal) }));
+  }
+  if (budget.missingPriceCount > 0) lines.push(t('digestMissingPrice', { count: budget.missingPriceCount }));
   lines.push('', t('digestFooter'));
   return lines.join('\n');
 }
@@ -99,4 +138,40 @@ export function requestMessage(r: MaterialRequest, lang: Lang = 'en'): string {
     r.remark ? t('remarkLabel', { remark: r.remark }) : '',
     t('requestMsgFooter'),
   ].filter(Boolean).join('\n');
+}
+
+/** Short manager-facing summary: counts, budget, top urgent items. */
+export function buildManagerSummary(items: Item[], lang: Lang = 'en'): string {
+  const t = makeT(lang);
+  const counts: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
+  items.forEach((i) => { counts[statusOf(i)] += 1; });
+  const budget = budgetSummary(items);
+  const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const lines: string[] = [
+    t('managerTitle'),
+    t('managerCounts', { date, stockout: counts.STOCKOUT, critical: counts.CRITICAL, order: counts['ORDER NOW'], ok: counts.OK }),
+  ];
+  if (budget.totalOrderValue > 0) {
+    lines.push(t('digestBudget', {
+      total: fmtRupees(budget.totalOrderValue),
+      urgent: fmtRupees(budget.urgentValue),
+      order: fmtRupees(budget.orderNowValue),
+    }));
+  }
+  if (budget.pipelineTotal > 0) lines.push(t('digestPipeline', { value: fmtRupees(budget.pipelineTotal) }));
+  if (budget.missingPriceCount > 0) lines.push(t('digestMissingPrice', { count: budget.missingPriceCount }));
+  const ageing = items.filter((i) => prAgeing(i, lang));
+  if (ageing.length) lines.push(t('managerAgeing', { count: ageing.length }));
+  const urgent = items
+    .filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL')
+    .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)])
+    .slice(0, 5);
+  if (urgent.length) {
+    lines.push('', t('digestUrgentHead'));
+    urgent.forEach((i) => lines.push(t('digestUrgentLine', {
+      description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: suggestedOrderQty(i),
+    })));
+  }
+  lines.push('', t('digestFooter'));
+  return lines.join('\n');
 }

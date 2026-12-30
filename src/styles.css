@@ -129,3 +129,27 @@ header .row { align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .modal-head { align-items: flex-start; }
 .modal-head p { margin: 4px 0 0; }
 .modal-close { margin: 0; padding: 8px 14px; flex-shrink: 0; }
+
+/* Manager dashboard: health strip, budget, line health, needs-decision */
+.health-strip .count { font: inherit; color: inherit; cursor: pointer; border-left: 0; border-right: 0; border-bottom: 0; }
+.health-strip .count.selected { outline: 2px solid #f59e0b; outline-offset: -2px; background: #273549; }
+.budget-card { border-color: #92400e; }
+.budget-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.budget-head span { color: #cbd5e1; font-size: .9rem; }
+.budget-head strong { font-size: 1.6rem; color: #fbbf24; white-space: nowrap; }
+.budget-rows { margin-top: 10px; display: grid; gap: 6px; }
+.budget-rows div { display: flex; justify-content: space-between; gap: 12px; font-size: .92rem; }
+.budget-rows span { color: #94a3b8; }
+.budget-byline { margin: 10px 0 0; }
+.budget-card .warn-text { margin: 8px 0 0; }
+.decision-card { border-color: #7f1d1d; }
+.decision-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 4px; background: none; border: 0; border-bottom: 1px solid #334155; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.decision-row:last-child { border-bottom: 0; }
+.line-health-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.line-health-name { flex: 0 0 92px; font-size: .88rem; color: #cbd5e1; overflow-wrap: anywhere; }
+.line-bar { flex: 1; display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: #0f172a; min-width: 60px; }
+.line-seg { display: block; height: 100%; }
+.line-seg.st-ok { background: #22c55e; } .line-seg.st-order { background: #f59e0b; }
+.line-seg.st-critical { background: #ef4444; } .line-seg.st-stockout { background: #000; box-shadow: inset 0 0 0 1px #475569; }
+.line-health-counts { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 560px) { .line-health-name { flex-basis: 72px; } .budget-head strong { font-size: 1.35rem; } }

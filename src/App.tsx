@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Item, MaterialRequest, Movement, NewMaterialRequest, RequestUrgency, Settings, Status } from './types';
-import { buildDigest, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, waLink, waShareLink, STATUS_ORDER } from './logic';
+import { buildDigest, buildManagerSummary, budgetSummary, coverDays, fmtRupees, orderValue, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, waLink, waShareLink, STATUS_ORDER } from './logic';
 import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
@@ -642,11 +642,89 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
       (!search || `${i.description} ${i.line} ${i.station} ${i.id}`.toLowerCase().includes(search.toLowerCase())))
     .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)] || a.line.localeCompare(b.line));
   const selected = items.find((i) => i.id === selectedId) ?? null;
+  const counts = useMemo(() => {
+    const c: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
+    items.forEach((i) => { c[statusOf(i)] += 1; });
+    return c;
+  }, [items]);
+  const budget = useMemo(() => budgetSummary(items), [items]);
+  const needsDecision = useMemo(
+    () => items.filter((i) => prAgeing(i, lang))
+      .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)]),
+    [items, lang],
+  );
+  const lineHealth = useMemo(() => lines.map((l) => {
+    const list = items.filter((i) => i.line === l);
+    const c: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
+    list.forEach((i) => { c[statusOf(i)] += 1; });
+    return { line: l, total: list.length, counts: c };
+  }), [items, lines]);
 
   return (
     <main>
       <h2>{t('dashboardTitle')}</h2>
       <p className="muted small">{adminUnlocked ? t('tapItemAdmin') : t('tapItemDetails')}</p>
+      <section className="counts health-strip">
+        {(['STOCKOUT', 'CRITICAL', 'ORDER NOW', 'OK'] as Status[]).map((st) => (
+          <button key={st} type="button"
+            className={`count ${statusClass[st]}${status === st ? ' selected' : ''}`}
+            aria-pressed={status === st}
+            onClick={() => setStatus(status === st ? '' : st)}>
+            <strong>{counts[st]}</strong><span>{statusLabel(lang, st)}</span>
+          </button>
+        ))}
+      </section>
+      <section className="card budget-card">
+        <div className="budget-head">
+          <span>{t('budgetTitle')}</span>
+          <strong>{fmtRupees(budget.totalOrderValue)}</strong>
+        </div>
+        <div className="budget-rows">
+          <div><span>{t('budgetUrgent')}</span><strong>{fmtRupees(budget.urgentValue)}</strong></div>
+          <div><span>{t('budgetOrderNow')}</span><strong>{fmtRupees(budget.orderNowValue)}</strong></div>
+          <div><span>{t('budgetPipeline')}</span><strong>{fmtRupees(budget.pipelineTotal)}</strong></div>
+        </div>
+        {budget.byLine.length > 0 && (
+          <p className="muted small budget-byline">
+            {t('budgetByLine')}: {budget.byLine.map(([l, v]) => `${l} ${fmtRupees(v)}`).join(' · ')}
+          </p>
+        )}
+        {budget.missingPriceCount > 0 && (
+          <p className="warn-text small">{t('priceNotSet', { count: budget.missingPriceCount })}</p>
+        )}
+      </section>
+      {needsDecision.length > 0 && (
+        <section className="card decision-card">
+          <h3>{t('needsDecision')} ({needsDecision.length})</h3>
+          {needsDecision.map((i) => (
+            <button key={i.id} type="button" className="decision-row" onClick={() => setSelectedId(i.id)}>
+              <span className="grow"><strong>{i.description}</strong>
+                <span className="muted small"> · {i.line}</span></span>
+              <span className="warn-text small">{prAgeing(i, lang)}</span>
+            </button>
+          ))}
+        </section>
+      )}
+      <section className="card line-health">
+        <h3>{t('lineHealth')}</h3>
+        {lineHealth.map(({ line: l, total, counts: c }) => (
+          <div key={l} className="line-health-row">
+            <span className="line-health-name">{l}</span>
+            <div className="line-bar" role="img"
+              aria-label={`${l}: ${c.STOCKOUT} stockout, ${c.CRITICAL} critical, ${c['ORDER NOW']} order now, ${c.OK} OK`}>
+              {(['STOCKOUT', 'CRITICAL', 'ORDER NOW', 'OK'] as Status[]).map((st) => c[st] > 0 && (
+                <span key={st} className={`line-seg ${statusClass[st]}`}
+                  style={{ width: `${(c[st] / Math.max(1, total)) * 100}%` }} />
+              ))}
+            </div>
+            <span className="muted small line-health-counts">
+              {c.STOCKOUT + c.CRITICAL > 0 && `${c.STOCKOUT + c.CRITICAL} 🔴 `}
+              {c['ORDER NOW'] > 0 && `${c['ORDER NOW']} 🟡 `}
+              {c.OK} 🟢
+            </span>
+          </div>
+        ))}
+      </section>
       <div className="row wrap">
         <input
           className="grow" placeholder={t('searchPlaceholderShort')} value={search}
@@ -670,11 +748,15 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
           <tbody>
             {visible.map((i) => (
               <tr key={i.id} className="clickable-row" onClick={() => setSelectedId(i.id)}>
-                <td className="cell-item"><strong>{i.description}</strong><br /><span className="muted small">{i.id} · {i.line}{i.station ? ` · ${i.station}` : ''}</span></td>
-                <td data-label={t('colAvailMin')}>{i.availQty} / {i.minQty}</td>
+                <td className="cell-item"><strong>{i.description}</strong><br /><span className="muted small">{i.id} · {i.line}{i.station ? ` · ${i.station}` : ''}{i.estPrice > 0 ? ` · ${t('estPriceShort', { price: fmtRupees(i.estPrice) })}` : ''}</span></td>
+                <td data-label={t('colAvailMin')}>{i.availQty} / {i.minQty}
+                  {coverDays(i) !== null && <><br /><span className="muted small">{t('coverDays', { days: coverDays(i)! })}</span></>}
+                </td>
                 <td data-label={t('colReorder')}>{reorderPoint(i)}</td>
                 <td data-label={t('colStatus')}><StatusPill status={statusOf(i)} /></td>
-                <td data-label={t('colOrderQty')}>{suggestedOrderQty(i) || '—'}</td>
+                <td data-label={t('colOrderQty')}>{suggestedOrderQty(i) || '—'}
+                  {orderValue(i) > 0 && <><br /><span className="muted small">{fmtRupees(orderValue(i))}</span></>}
+                </td>
                 <td className="small pipeline-cell" data-label={t('colPipeline')}>
                   <PipelineLine item={i} />
                 </td>
@@ -737,6 +819,11 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
               {t('colOrderQty')}: {suggestedOrderQty(item) || '—'}
             </p>
             <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={item} showEmpty /></p>
+            {item.estPrice > 0 && (
+              <p className="small">{t('estPrice')}: <strong>{fmtRupees(item.estPrice)}</strong>
+                {orderValue(item) > 0 && <> · {t('orderValueLabel', { value: fmtRupees(orderValue(item)) })}</>}
+              </p>
+            )}
             {item.notes && <p className="small muted">{item.notes}</p>}
           </>
         )}
@@ -757,6 +844,7 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
               <label>{t('monthlyConsumption')}<NumInput value={draft.monthlyConsumption} onChange={(n) => setDraft({ ...draft, monthlyConsumption: n })} /></label>
               <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
               <label>{t('qtyOnOrder')}<NumInput value={draft.qtyOnOrder} onChange={(n) => setDraft({ ...draft, qtyOnOrder: n })} /></label>
+              <label>{t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: n })} /></label>
               <label>{t('expectedDelivery')}<input type="date" value={draft.expectedDate} onChange={(e) => setDraft({ ...draft, expectedDate: e.target.value })} /></label>
               <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
               <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
@@ -804,7 +892,9 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
 function AlertsTab({ items }: { items: Item[] }) {
   const { lang, t } = useLang();
   const digest = useMemo(() => buildDigest(items, lang), [items, lang]);
+  const managerSummary = useMemo(() => buildManagerSummary(items, lang), [items, lang]);
   const [copied, setCopied] = useState(false);
+  const [copiedManager, setCopiedManager] = useState(false);
   return (
     <main>
       <h2>{t('alertsTitle')}</h2>
@@ -817,6 +907,14 @@ function AlertsTab({ items }: { items: Item[] }) {
         }}>{copied ? t('copied') : t('copyDigest')}</button>
       </div>
       <p className="muted small">{t('shareNote')}</p>
+      <h3>{t('managerSummary')}</h3>
+      <pre className="digest">{managerSummary}</pre>
+      <NotifyButtons text={managerSummary} />
+      <div className="row">
+        <button className="btn grow" onClick={async () => {
+          try { await navigator.clipboard.writeText(managerSummary); setCopiedManager(true); } catch { setCopiedManager(false); }
+        }}>{copiedManager ? t('copied') : t('copyManagerSummary')}</button>
+      </div>
     </main>
   );
 }
@@ -966,7 +1064,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
         const item: Item = {
           id: nextItemId(items), sno: '', line: '', station: '', description: '',
           type: 'Standard', minQty: 1, availQty: 0, monthlyConsumption: 1, leadMonths: 2,
-          qtyOnOrder: 0, prNumber: '', prDate: '', poNumber: '', poDate: '', expectedDate: '', notes: '',
+          qtyOnOrder: 0, prNumber: '', prDate: '', poNumber: '', poDate: '', expectedDate: '', estPrice: 0, notes: '',
         };
         setSelectedId(''); setItemSearch(''); setItemSuggestionsOpen(false); setDraft(item);
       }}>{t('addNewItem')}</button>
@@ -989,6 +1087,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
             <label>{t('monthlyConsumption')}<NumInput value={draft.monthlyConsumption} onChange={(n) => setDraft({ ...draft, monthlyConsumption: n })} /></label>
             <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
             <label>{t('qtyOnOrder')}<NumInput value={draft.qtyOnOrder} onChange={(n) => setDraft({ ...draft, qtyOnOrder: n })} /></label>
+              <label>{t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: n })} /></label>
             <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
             <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
             <label>{t('poNumber')}<input value={draft.poNumber} onChange={(e) => setDraft({ ...draft, poNumber: e.target.value })} /></label>

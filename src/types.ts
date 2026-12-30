@@ -17,6 +17,7 @@ export interface Item {
   poNumber: string;
   poDate: string;
   expectedDate: string;
+  estPrice: number;
   notes: string;
   updatedAt?: string;
   updatedBy?: string;

@@ -1,7 +1,7 @@
 import type { Item } from './types';
 
 // Seeded from the live Google Sheet Tracker tab (59 items, 21 Dec 2026).
-export const SEED_ITEMS: Item[] = [
+const SEED_RAW: Omit<Item, 'estPrice'>[] = [
   {
     "id": "CS-001",
     "sno": "1",
@@ -1124,3 +1124,5 @@ export const SEED_ITEMS: Item[] = [
     "notes": ""
   }
 ];
+
+export const SEED_ITEMS: Item[] = SEED_RAW.map((i) => ({ ...i, estPrice: 0 }));
