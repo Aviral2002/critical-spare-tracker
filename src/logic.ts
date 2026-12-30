@@ -21,7 +21,7 @@ export function orderQtyLabel(i: Item, lang: Lang = 'en'): string {
   const t = makeT(lang);
   const sets = suggestedOrderSets(i);
   return (i.piecesPerSet || 1) > 1
-    ? t('orderSets', { sets, pcs: sets * i.piecesPerSet })
+    ? t(sets === 1 ? 'orderSetOne' : 'orderSets', { sets, pcs: sets * i.piecesPerSet })
     : String(suggestedOrderQty(i));
 }
 
@@ -204,78 +204,40 @@ export function buildManagerSummary(items: Item[], lang: Lang = 'en'): string {
  */
 export function buildManagerBudgetDigest(items: Item[], lang: Lang = 'en'): string {
   const t = makeT(lang);
-  const counts: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
-  items.forEach((i) => { counts[statusOf(i)] += 1; });
-  const budget = budgetSummary(items);
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const toOrder = items.filter((i) => statusOf(i) !== 'OK' && suggestedOrderQty(i) > 0);
+  const total = toOrder.reduce((sum, i) => sum + orderValue(i), 0);
+  const missing = toOrder.filter((i) => !(i.estPrice > 0)).length;
+  const byLine = new Map<string, Item[]>();
+  toOrder.forEach((i) => byLine.set(i.line, [...(byLine.get(i.line) ?? []), i]));
+  const groups = [...byLine.entries()]
+    .map(([line, list]) => ({
+      line,
+      subtotal: list.reduce((sum, i) => sum + orderValue(i), 0),
+      // Urgent tier (stockout/critical) first, then highest value first.
+      list: list.sort((a, b) =>
+        (statusOf(a) === 'ORDER NOW' ? 1 : 0) - (statusOf(b) === 'ORDER NOW' ? 1 : 0)
+        || orderValue(b) - orderValue(a)),
+    }))
+    .sort((a, b) => b.subtotal - a.subtotal || a.line.localeCompare(b.line));
+
   const lines: string[] = [
     t('managerBudgetTitle'),
     t('managerBudgetDate', { date }),
-    t('managerBudgetStatus', {
-      stockout: counts.STOCKOUT, critical: counts.CRITICAL,
-      order: counts['ORDER NOW'], ok: counts.OK,
-    }),
-    '',
-    t('managerBudgetTotal', { total: fmtRupees(budget.totalOrderValue) }),
-    t('managerBudgetUrgent', { value: fmtRupees(budget.urgentValue) }),
-    t('managerBudgetOrder', { value: fmtRupees(budget.orderNowValue) }),
-    t('managerBudgetPipeline', { value: fmtRupees(budget.pipelineTotal) }),
+    t('managerBudgetTotal', { total: fmtRupees(total) }),
   ];
-  const valueOf = (i: Item) => (i.estPrice > 0 ? fmtRupees(orderValue(i)) : t('priceTBC'));
-  const bySeverity = (a: Item, b: Item) =>
-    STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)]
-    || a.availQty / Math.max(1, a.minQty) - b.availQty / Math.max(1, b.minQty);
-
-  const urgent = items
-    .filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL')
-    .sort(bySeverity);
-  if (urgent.length) {
-    lines.push('', t('managerUrgentHead'));
-    urgent.slice(0, 15).forEach((i) => lines.push(t('managerItemLine', {
-      description: i.description, line: i.line, avail: i.availQty, min: i.minQty,
-      qty: orderQtyLabel(i, lang), value: valueOf(i),
+  if (!groups.length) lines.push('', t('managerNothingToOrder'));
+  for (const g of groups) {
+    lines.push('', t('managerLineHead', { line: g.line, value: fmtRupees(g.subtotal) }));
+    g.list.forEach((i) => lines.push(t('managerCrispItem', {
+      description: i.description,
+      qty: orderQtyLabel(i, lang),
+      value: i.estPrice > 0 ? fmtRupees(orderValue(i)) : t('priceTBC'),
     })));
-    if (urgent.length > 15) lines.push(t('managerMore', { count: urgent.length - 15 }));
   }
-
-  const orderNow = items.filter((i) => statusOf(i) === 'ORDER NOW').sort(bySeverity);
-  if (orderNow.length) {
-    lines.push('', t('managerOrderHead'));
-    const byLine = new Map<string, Item[]>();
-    orderNow.forEach((i) => byLine.set(i.line, [...(byLine.get(i.line) ?? []), i]));
-    let shown = 0;
-    for (const [line, list] of [...byLine.entries()].sort()) {
-      if (shown >= 20) break;
-      lines.push(`*${line}*`);
-      for (const i of list) {
-        if (shown >= 20) break;
-        lines.push(t('managerItemLineGrouped', {
-          description: i.description, avail: i.availQty, min: i.minQty,
-          qty: orderQtyLabel(i, lang), value: valueOf(i),
-        }));
-        shown += 1;
-      }
-    }
-    if (orderNow.length > shown) lines.push(t('managerMore', { count: orderNow.length - shown }));
+  if (missing > 0) {
+    lines.push('', t(missing === 1 ? 'managerMissingPriceOne' : 'managerMissingPrice', { count: missing }));
   }
-
-  if (!urgent.length && !orderNow.length) lines.push('', t('managerNothingToOrder'));
-  if (budget.byLine.length > 1) {
-    lines.push('', t('managerByLine', {
-      detail: budget.byLine.map(([l, v]) => `${l} ${fmtRupees(v)}`).join(' · '),
-    }));
-  }
-  if (budget.missingPriceCount > 0) {
-    lines.push(t('managerMissingPrice', { count: budget.missingPriceCount }));
-  }
-  const ageing = items.filter((i) => prAgeing(i, lang)).sort(bySeverity);
-  if (ageing.length) {
-    lines.push('', t('managerAgeingHead'));
-    ageing.slice(0, 10).forEach((i) => lines.push(t('managerAgeingLine', {
-      description: i.description, line: i.line, ageing: prAgeing(i, lang) ?? '',
-    })));
-    if (ageing.length > 10) lines.push(t('managerMore', { count: ageing.length - 10 }));
-  }
-  lines.push('', t('managerDigestFooter'));
+  lines.push(t('managerDigestFooter'));
   return lines.join('\n');
 }
