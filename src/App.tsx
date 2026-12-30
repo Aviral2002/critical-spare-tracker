@@ -5,7 +5,7 @@ import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
 } from './i18n';
-import { ADMIN_PIN, DEMO_MODE, DEPT_PIN, approveRequest, createRequest, loadAll, loadMovements, nextItemId, receiveStock, rejectRequest, resetDemo, saveItem, saveSettings, submitEntry } from './store';
+import { ADMIN_PIN, DEMO_MODE, DEPT_PIN, approveRequest, createRequest, loadAll, loadMovements, nextItemId, receiveStock, rejectRequest, resetDemo, saveItem, saveItemsBulk, saveSettings, submitEntry } from './store';
 
 type Tab = 'report' | 'dashboard' | 'alerts' | 'history' | 'admin';
 
@@ -365,6 +365,7 @@ function AppInner() {
           }}
           onRejectRequest={async (request, note) => setRequests(await rejectRequest(requests, request, note))}
           onSaveItem={async (item) => { const r = await saveItem(items, item, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
+          onSaveItems={async (updated) => { const r = await saveItemsBulk(items, updated, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
           onReceive={async (itemId, qty) => {
             const r = await receiveStock(items, movements, itemId, qty, 'Aviral');
             setItems(r.items); setMovements(r.movements);
@@ -1034,12 +1035,75 @@ function HistoryTab({ movements, error, onRefresh }: {
   );
 }
 
+/** Bulk est.-price entry: items needing order first, one Save-all.
+ *  Local drafts only; nothing writes until Save, and only changed rows save. */
+function BulkPriceEntry({ items, onSaveItems }: {
+  items: Item[];
+  onSaveItems: (items: Item[]) => Promise<void>;
+}) {
+  const { lang, t } = useLang();
+  const [drafts, setDrafts] = useState<Record<string, { estPrice: number; piecesPerSet: number }>>({});
+  const [showAll, setShowAll] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const sorted = [...items].sort((a, b) =>
+    STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)] || a.line.localeCompare(b.line));
+  const visible = showAll ? sorted : sorted.filter((i) => statusOf(i) !== 'OK');
+  const changed = items.filter((i) => {
+    const d = drafts[i.id];
+    return d && (d.estPrice !== (i.estPrice || 0) || d.piecesPerSet !== (i.piecesPerSet || 1));
+  });
+
+  return (
+    <div className="card">
+      <strong>{t('bulkPriceTitle')}</strong>
+      <p className="muted small">{t('bulkPriceIntro')}</p>
+      {visible.map((i) => {
+        const d = drafts[i.id] ?? { estPrice: i.estPrice || 0, piecesPerSet: i.piecesPerSet || 1 };
+        const set = (patch: Partial<typeof d>) =>
+          setDrafts((prev) => ({ ...prev, [i.id]: { ...d, ...patch } }));
+        return (
+          <div className="bulk-price-row" key={i.id}>
+            <div className="bulk-price-name">
+              <span>{i.description}</span>
+              <span className="muted small"> {i.line} · {statusLabel(lang, statusOf(i))} · {t('bulkPriceOrderQty', { qty: orderQtyLabel({ ...i, ...d }, lang) })}</span>
+            </div>
+            <label className="bulk-price-field">{t('piecesPerSet')}
+              <NumInput value={d.piecesPerSet} onChange={(n) => set({ piecesPerSet: Math.max(1, Math.round(n) || 1) })} />
+            </label>
+            <label className="bulk-price-field">{d.piecesPerSet > 1 ? t('estPricePerSet') : t('estPrice')}
+              <NumInput value={d.estPrice} onChange={(n) => set({ estPrice: Math.max(0, n) })} />
+            </label>
+          </div>
+        );
+      })}
+      <label className="small">
+        <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> {t('bulkPriceShowAll')}
+      </label>
+      <button className="btn primary" disabled={saving} onClick={async () => {
+        if (!changed.length) { setMsg(t('bulkPriceNone')); return; }
+        setSaving(true);
+        try {
+          await onSaveItems(changed.map((i) => ({ ...i, ...drafts[i.id] })));
+          setDrafts({});
+          setMsg(t('bulkPriceSaved', { count: changed.length }));
+        } catch (e) {
+          setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed'));
+        } finally { setSaving(false); }
+      }}>{t('bulkPriceSave', { count: changed.length })}</button>
+      {msg && <p className="muted small">{msg}</p>}
+    </div>
+  );
+}
+
 function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onAdminUnlock,
-  onSaveItem, onReceive, onSaveSettings, onApproveRequest, onRejectRequest }: {
+  onSaveItem, onSaveItems, onReceive, onSaveSettings, onApproveRequest, onRejectRequest }: {
   items: Item[]; settings: Settings;
   requests: MaterialRequest[]; requestsError: string;
   adminUnlocked: boolean; onAdminUnlock: () => void;
   onSaveItem: (item: Item) => Promise<void>;
+  onSaveItems: (items: Item[]) => Promise<void>;
   onReceive: (itemId: string, qty: number) => Promise<void>;
   onSaveSettings: (s: Settings) => Promise<void>;
   onApproveRequest: (request: MaterialRequest,
@@ -1108,6 +1172,8 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
       <div className="card">
         <ManagerDigestBlock items={items} />
       </div>
+
+      <BulkPriceEntry items={items} onSaveItems={onSaveItems} />
 
       <RequestsAdmin
         requests={requests} requestsError={requestsError}

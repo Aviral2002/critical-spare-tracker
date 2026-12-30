@@ -308,6 +308,21 @@ export async function saveItem(
   return { items: next, movements: [move, ...movements] };
 }
 
+/** Save several items in one go (bulk price entry), threading state so
+ *  local items/movements stay consistent; each item still logs to History. */
+export async function saveItemsBulk(
+  items: Item[], updated: Item[], movements: Movement[] = [],
+): Promise<{ items: Item[]; movements: Movement[] }> {
+  let curItems = items;
+  let curMoves = movements;
+  for (const item of updated) {
+    const r = await saveItem(curItems, item, curMoves);
+    curItems = r.items;
+    curMoves = r.movements;
+  }
+  return { items: curItems, movements: curMoves };
+}
+
 export async function receiveStock(
   items: Item[], movements: Movement[], itemId: string, qty: number, reporter: string,
 ): Promise<{ items: Item[]; movements: Movement[] }> {
