@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Item, MaterialRequest, Movement, NewMaterialRequest, RequestUrgency, Settings, Status } from './types';
-import { buildDigest, buildManagerSummary, budgetSummary, coverDays, fmtQty, fmtRupees, orderQtyLabel, orderValue, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, suggestedOrderSets, waLink, waShareLink, STATUS_ORDER } from './logic';
+import { buildDigest, buildManagerBudgetDigest, budgetSummary, coverDays, fmtQty, fmtRupees, orderQtyLabel, orderValue, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, suggestedOrderSets, waLink, waShareLink, STATUS_ORDER } from './logic';
 import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
@@ -963,12 +963,30 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
   );
 }
 
+/** Manager budget digest: preview + WhatsApp share + copy. Used in Alerts and Admin. */
+function ManagerDigestBlock({ items }: { items: Item[] }) {
+  const { lang, t } = useLang();
+  const digest = useMemo(() => buildManagerBudgetDigest(items, lang), [items, lang]);
+  const [copied, setCopied] = useState(false);
+  return (
+    <section>
+      <h3>{t('managerBudgetDigest')}</h3>
+      <p className="muted small">{t('managerBudgetIntro')}</p>
+      <pre className="digest">{digest}</pre>
+      <NotifyButtons text={digest} />
+      <div className="row">
+        <button className="btn grow" onClick={async () => {
+          try { await navigator.clipboard.writeText(digest); setCopied(true); } catch { setCopied(false); }
+        }}>{copied ? t('copied') : t('copyManagerBudgetDigest')}</button>
+      </div>
+    </section>
+  );
+}
+
 function AlertsTab({ items }: { items: Item[] }) {
   const { lang, t } = useLang();
   const digest = useMemo(() => buildDigest(items, lang), [items, lang]);
-  const managerSummary = useMemo(() => buildManagerSummary(items, lang), [items, lang]);
   const [copied, setCopied] = useState(false);
-  const [copiedManager, setCopiedManager] = useState(false);
   return (
     <main>
       <h2>{t('alertsTitle')}</h2>
@@ -981,14 +999,7 @@ function AlertsTab({ items }: { items: Item[] }) {
         }}>{copied ? t('copied') : t('copyDigest')}</button>
       </div>
       <p className="muted small">{t('shareNote')}</p>
-      <h3>{t('managerSummary')}</h3>
-      <pre className="digest">{managerSummary}</pre>
-      <NotifyButtons text={managerSummary} />
-      <div className="row">
-        <button className="btn grow" onClick={async () => {
-          try { await navigator.clipboard.writeText(managerSummary); setCopiedManager(true); } catch { setCopiedManager(false); }
-        }}>{copiedManager ? t('copied') : t('copyManagerSummary')}</button>
-      </div>
+      <ManagerDigestBlock items={items} />
     </main>
   );
 }
@@ -1093,6 +1104,10 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           {ageing.map((i) => <p className="small" key={i.id}>{i.description} ({i.line}) — <span className="warn-text">{prAgeing(i, lang)}</span></p>)}
         </div>
       )}
+
+      <div className="card">
+        <ManagerDigestBlock items={items} />
+      </div>
 
       <RequestsAdmin
         requests={requests} requestsError={requestsError}

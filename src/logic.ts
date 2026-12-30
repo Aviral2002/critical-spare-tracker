@@ -196,3 +196,86 @@ export function buildManagerSummary(items: Item[], lang: Lang = 'en'): string {
   lines.push('', t('digestFooter'));
   return lines.join('\n');
 }
+
+/**
+ * Budget-first WhatsApp digest for the manager: total requirement up top,
+ * then urgent items (cap 15), order-now grouped by line (cap 20),
+ * by-line subtotals, missing-price note and named pipeline ageing.
+ */
+export function buildManagerBudgetDigest(items: Item[], lang: Lang = 'en'): string {
+  const t = makeT(lang);
+  const counts: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
+  items.forEach((i) => { counts[statusOf(i)] += 1; });
+  const budget = budgetSummary(items);
+  const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const lines: string[] = [
+    t('managerBudgetTitle'),
+    t('managerBudgetDate', { date }),
+    t('managerBudgetStatus', {
+      stockout: counts.STOCKOUT, critical: counts.CRITICAL,
+      order: counts['ORDER NOW'], ok: counts.OK,
+    }),
+    '',
+    t('managerBudgetTotal', { total: fmtRupees(budget.totalOrderValue) }),
+    t('managerBudgetUrgent', { value: fmtRupees(budget.urgentValue) }),
+    t('managerBudgetOrder', { value: fmtRupees(budget.orderNowValue) }),
+    t('managerBudgetPipeline', { value: fmtRupees(budget.pipelineTotal) }),
+  ];
+  const valueOf = (i: Item) => (i.estPrice > 0 ? fmtRupees(orderValue(i)) : t('priceTBC'));
+  const bySeverity = (a: Item, b: Item) =>
+    STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)]
+    || a.availQty / Math.max(1, a.minQty) - b.availQty / Math.max(1, b.minQty);
+
+  const urgent = items
+    .filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL')
+    .sort(bySeverity);
+  if (urgent.length) {
+    lines.push('', t('managerUrgentHead'));
+    urgent.slice(0, 15).forEach((i) => lines.push(t('managerItemLine', {
+      description: i.description, line: i.line, avail: i.availQty, min: i.minQty,
+      qty: orderQtyLabel(i, lang), value: valueOf(i),
+    })));
+    if (urgent.length > 15) lines.push(t('managerMore', { count: urgent.length - 15 }));
+  }
+
+  const orderNow = items.filter((i) => statusOf(i) === 'ORDER NOW').sort(bySeverity);
+  if (orderNow.length) {
+    lines.push('', t('managerOrderHead'));
+    const byLine = new Map<string, Item[]>();
+    orderNow.forEach((i) => byLine.set(i.line, [...(byLine.get(i.line) ?? []), i]));
+    let shown = 0;
+    for (const [line, list] of [...byLine.entries()].sort()) {
+      if (shown >= 20) break;
+      lines.push(`*${line}*`);
+      for (const i of list) {
+        if (shown >= 20) break;
+        lines.push(t('managerItemLineGrouped', {
+          description: i.description, avail: i.availQty, min: i.minQty,
+          qty: orderQtyLabel(i, lang), value: valueOf(i),
+        }));
+        shown += 1;
+      }
+    }
+    if (orderNow.length > shown) lines.push(t('managerMore', { count: orderNow.length - shown }));
+  }
+
+  if (!urgent.length && !orderNow.length) lines.push('', t('managerNothingToOrder'));
+  if (budget.byLine.length > 1) {
+    lines.push('', t('managerByLine', {
+      detail: budget.byLine.map(([l, v]) => `${l} ${fmtRupees(v)}`).join(' · '),
+    }));
+  }
+  if (budget.missingPriceCount > 0) {
+    lines.push(t('managerMissingPrice', { count: budget.missingPriceCount }));
+  }
+  const ageing = items.filter((i) => prAgeing(i, lang)).sort(bySeverity);
+  if (ageing.length) {
+    lines.push('', t('managerAgeingHead'));
+    ageing.slice(0, 10).forEach((i) => lines.push(t('managerAgeingLine', {
+      description: i.description, line: i.line, ageing: prAgeing(i, lang) ?? '',
+    })));
+    if (ageing.length > 10) lines.push(t('managerMore', { count: ageing.length - 10 }));
+  }
+  lines.push('', t('managerDigestFooter'));
+  return lines.join('\n');
+}
