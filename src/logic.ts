@@ -1,15 +1,26 @@
 import type { Item, MaterialRequest, Status } from './types';
 import { makeT, statusLabel, urgencyLabel, type Lang } from './i18n';
 
-export const reorderPoint = (i: Item) => i.minQty + i.monthlyConsumption * i.leadMonths;
-export const targetQty = (i: Item) => reorderPoint(i) + i.monthlyConsumption;
+const nonNeg = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0);
+/** Sanitised pieces-per-set: whole number >= 1 (DB/UI should already enforce). */
+export const piecesPerSetOf = (i: Item) => Math.max(1, Math.round(nonNeg(i.piecesPerSet)) || 1);
+export const estPriceOf = (i: Item) => nonNeg(i.estPrice);
+
+export const reorderPoint = (i: Item) =>
+  nonNeg(i.minQty) + nonNeg(i.monthlyConsumption) * nonNeg(i.leadMonths);
+const targetQty = (i: Item) => reorderPoint(i) + nonNeg(i.monthlyConsumption);
+/** Pieces still to order. Zero once stock is above the reorder point (OK)
+ *  or qty already on order covers the gap — so budget, digests and the
+ *  dashboard order column always agree. */
 export const suggestedOrderQty = (i: Item) =>
-  Math.ceil(Math.max(0, targetQty(i) - i.availQty - i.qtyOnOrder));
+  i.availQty > reorderPoint(i)
+    ? 0
+    : Math.ceil(Math.max(0, targetQty(i) - i.availQty - nonNeg(i.qtyOnOrder)));
 
 /** Whole sets to order (price is per set); = pieces when piecesPerSet=1. */
 export const suggestedOrderSets = (i: Item) =>
-  (i.piecesPerSet || 1) > 1
-    ? Math.ceil(suggestedOrderQty(i) / i.piecesPerSet)
+  piecesPerSetOf(i) > 1
+    ? Math.ceil(suggestedOrderQty(i) / piecesPerSetOf(i))
     : suggestedOrderQty(i);
 
 /** Display number trimmed to at most 1 decimal (slow consumption). */
@@ -20,17 +31,18 @@ export const fmtQty = (n: number) =>
 export function orderQtyLabel(i: Item, lang: Lang = 'en'): string {
   const t = makeT(lang);
   const sets = suggestedOrderSets(i);
-  return (i.piecesPerSet || 1) > 1
-    ? t(sets === 1 ? 'orderSetOne' : 'orderSets', { sets, pcs: sets * i.piecesPerSet })
+  if (sets === 0) return '0';
+  return piecesPerSetOf(i) > 1
+    ? t(sets === 1 ? 'orderSetOne' : 'orderSets', { sets, pcs: sets * piecesPerSetOf(i) })
     : String(suggestedOrderQty(i));
 }
 
 export const coverDays = (i: Item): number | null =>
-  i.monthlyConsumption > 0 ? Math.round((i.availQty / i.monthlyConsumption) * 30) : null;
-export const orderValue = (i: Item) => suggestedOrderSets(i) * (i.estPrice || 0);
+  i.monthlyConsumption > 0 ? Math.round((Math.max(0, i.availQty) / i.monthlyConsumption) * 30) : null;
+export const orderValue = (i: Item) => suggestedOrderSets(i) * estPriceOf(i);
 export const pipelineValue = (i: Item) =>
-  ((i.piecesPerSet || 1) > 1 ? Math.ceil(i.qtyOnOrder / i.piecesPerSet) : i.qtyOnOrder)
-  * (i.estPrice || 0);
+  (piecesPerSetOf(i) > 1 ? Math.ceil(nonNeg(i.qtyOnOrder) / piecesPerSetOf(i)) : nonNeg(i.qtyOnOrder))
+  * estPriceOf(i);
 export const fmtRupees = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 
 export interface BudgetSummary {
@@ -46,7 +58,7 @@ export function budgetSummary(items: Item[]): BudgetSummary {
     if (st === 'STOCKOUT' || st === 'CRITICAL') urgentValue += v;
     else if (st === 'ORDER NOW') orderNowValue += v;
     pipelineTotal += pipelineValue(i);
-    if (st !== 'OK' && suggestedOrderQty(i) > 0 && !(i.estPrice > 0)) missingPriceCount += 1;
+    if (st !== 'OK' && suggestedOrderQty(i) > 0 && !(estPriceOf(i) > 0)) missingPriceCount += 1;
     if (v > 0) lineMap.set(i.line, (lineMap.get(i.line) ?? 0) + v);
   }
   return {
@@ -58,7 +70,7 @@ export function budgetSummary(items: Item[]): BudgetSummary {
 
 export function statusOf(i: Item): Status {
   if (i.availQty <= 0) return 'STOCKOUT';
-  if (i.availQty < i.minQty) return 'CRITICAL';
+  if (i.availQty < nonNeg(i.minQty)) return 'CRITICAL';
   if (i.availQty <= reorderPoint(i)) return 'ORDER NOW';
   return 'OK';
 }
@@ -74,7 +86,7 @@ export function prAgeing(i: Item, lang: Lang = 'en'): string | null {
     const exp = new Date(i.expectedDate + 'T00:00:00');
     if (exp < today) return t('poOverdue', { days: Math.round((today.getTime() - exp.getTime()) / 86400000) });
   }
-  if (i.prDate && !i.poDate) {
+  if (i.prDate && !i.poDate && !i.poNumber) {
     const pr = new Date(i.prDate + 'T00:00:00');
     const days = Math.round((today.getTime() - pr.getTime()) / 86400000);
     if (days > 7) return t('prPending', { days });
@@ -85,7 +97,9 @@ export function prAgeing(i: Item, lang: Lang = 'en'): string | null {
 /** Calm grouped digest Aviral approved — minimal emoji, one line per item. */
 export function buildDigest(items: Item[], lang: Lang = 'en'): string {
   const t = makeT(lang);
-  const flagged = items.filter((i) => statusOf(i) !== 'OK');
+  // Fully covered by qty on order = nothing left to order, even though
+  // stock status stays ORDER NOW/CRITICAL until the material arrives.
+  const flagged = items.filter((i) => statusOf(i) !== 'OK' && suggestedOrderQty(i) > 0);
   const urgent = flagged.filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL');
   const orderNow = flagged.filter((i) => statusOf(i) === 'ORDER NOW');
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -111,16 +125,16 @@ export function buildDigest(items: Item[], lang: Lang = 'en'): string {
         .forEach((i) => lines.push(fmt(i)));
     });
   }
-  if (!flagged.length) lines.push('', t('digestAllOk'));
   const budget = budgetSummary(items);
+  if (!flagged.length) lines.push('', t(budget.pipelineTotal > 0 ? 'digestAllOnOrder' : 'digestAllOk'));
   if (budget.totalOrderValue > 0) {
     lines.push('', t('digestBudget', {
       total: fmtRupees(budget.totalOrderValue),
       urgent: fmtRupees(budget.urgentValue),
       order: fmtRupees(budget.orderNowValue),
     }));
-    if (budget.pipelineTotal > 0) lines.push(t('digestPipeline', { value: fmtRupees(budget.pipelineTotal) }));
   }
+  if (budget.pipelineTotal > 0) lines.push(t('digestPipeline', { value: fmtRupees(budget.pipelineTotal) }));
   if (budget.missingPriceCount > 0) lines.push(t('digestMissingPrice', { count: budget.missingPriceCount }));
   lines.push('', t('digestFooter'));
   return lines.join('\n');
@@ -161,53 +175,14 @@ export function requestMessage(r: MaterialRequest, lang: Lang = 'en'): string {
   ].filter(Boolean).join('\n');
 }
 
-/** Short manager-facing summary: counts, budget, top urgent items. */
-export function buildManagerSummary(items: Item[], lang: Lang = 'en'): string {
-  const t = makeT(lang);
-  const counts: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
-  items.forEach((i) => { counts[statusOf(i)] += 1; });
-  const budget = budgetSummary(items);
-  const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-  const lines: string[] = [
-    t('managerTitle'),
-    t('managerCounts', { date, stockout: counts.STOCKOUT, critical: counts.CRITICAL, order: counts['ORDER NOW'], ok: counts.OK }),
-  ];
-  if (budget.totalOrderValue > 0) {
-    lines.push(t('digestBudget', {
-      total: fmtRupees(budget.totalOrderValue),
-      urgent: fmtRupees(budget.urgentValue),
-      order: fmtRupees(budget.orderNowValue),
-    }));
-  }
-  if (budget.pipelineTotal > 0) lines.push(t('digestPipeline', { value: fmtRupees(budget.pipelineTotal) }));
-  if (budget.missingPriceCount > 0) lines.push(t('digestMissingPrice', { count: budget.missingPriceCount }));
-  const ageing = items.filter((i) => prAgeing(i, lang));
-  if (ageing.length) lines.push(t('managerAgeing', { count: ageing.length }));
-  const urgent = items
-    .filter((i) => statusOf(i) === 'STOCKOUT' || statusOf(i) === 'CRITICAL')
-    .sort((a, b) => STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)])
-    .slice(0, 5);
-  if (urgent.length) {
-    lines.push('', t('digestUrgentHead'));
-    urgent.forEach((i) => lines.push(t('digestUrgentLine', {
-      description: i.description, line: i.line, avail: i.availQty, min: i.minQty, qty: orderQtyLabel(i, lang),
-    })));
-  }
-  lines.push('', t('digestFooter'));
-  return lines.join('\n');
-}
-
-/**
- * Budget-first WhatsApp digest for the manager: total requirement up top,
- * then urgent items (cap 15), order-now grouped by line (cap 20),
- * by-line subtotals, missing-price note and named pipeline ageing.
- */
+/** Crisp manager budget digest: total, then per line — subtotal with the
+ *  materials to order under their line. Nothing else. */
 export function buildManagerBudgetDigest(items: Item[], lang: Lang = 'en'): string {
   const t = makeT(lang);
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   const toOrder = items.filter((i) => statusOf(i) !== 'OK' && suggestedOrderQty(i) > 0);
   const total = toOrder.reduce((sum, i) => sum + orderValue(i), 0);
-  const missing = toOrder.filter((i) => !(i.estPrice > 0)).length;
+  const missing = toOrder.filter((i) => !(estPriceOf(i) > 0)).length;
   const byLine = new Map<string, Item[]>();
   toOrder.forEach((i) => byLine.set(i.line, [...(byLine.get(i.line) ?? []), i]));
   const groups = [...byLine.entries()]
@@ -226,13 +201,18 @@ export function buildManagerBudgetDigest(items: Item[], lang: Lang = 'en'): stri
     t('managerBudgetDate', { date }),
     t('managerBudgetTotal', { total: fmtRupees(total) }),
   ];
-  if (!groups.length) lines.push('', t('managerNothingToOrder'));
+  if (!groups.length) {
+    const pipeline = items.reduce((sum, i) => sum + pipelineValue(i), 0);
+    lines.push('', pipeline > 0
+      ? t('managerAllOnOrder', { value: fmtRupees(pipeline) })
+      : t('managerNothingToOrder'));
+  }
   for (const g of groups) {
     lines.push('', t('managerLineHead', { line: g.line, value: fmtRupees(g.subtotal) }));
     g.list.forEach((i) => lines.push(t('managerCrispItem', {
       description: i.description,
       qty: orderQtyLabel(i, lang),
-      value: i.estPrice > 0 ? fmtRupees(orderValue(i)) : t('priceTBC'),
+      value: estPriceOf(i) > 0 ? fmtRupees(orderValue(i)) : t('priceTBC'),
     })));
   }
   if (missing > 0) {

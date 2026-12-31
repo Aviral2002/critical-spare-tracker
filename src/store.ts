@@ -31,16 +31,31 @@ function lsSet(key: string, value: unknown) {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+const num = (v: any, fallback = 0) => {
+  const n = Number(v ?? fallback);
+  return Number.isFinite(n) ? n : fallback;
+};
+const nonNeg = (v: any, fallback = 0) => Math.max(0, num(v, fallback));
 const fromRow = (r: any): Item => ({
   id: r.id, sno: r.sno ?? '', line: r.line ?? '', station: r.station ?? '',
-  description: r.description, type: r.type ?? 'Standard',
-  minQty: r.min_qty, availQty: r.avail_qty,
-  monthlyConsumption: r.monthly_consumption, leadMonths: r.lead_months,
-  qtyOnOrder: r.qty_on_order, prNumber: r.pr_number ?? '', prDate: r.pr_date ?? '',
+  description: r.description ?? '', type: r.type ?? 'Standard',
+  minQty: nonNeg(r.min_qty), availQty: num(r.avail_qty),
+  monthlyConsumption: nonNeg(r.monthly_consumption), leadMonths: nonNeg(r.lead_months),
+  qtyOnOrder: nonNeg(r.qty_on_order), prNumber: r.pr_number ?? '', prDate: r.pr_date ?? '',
   poNumber: r.po_number ?? '', poDate: r.po_date ?? '', expectedDate: r.expected_date ?? '',
-  estPrice: Number(r.est_price ?? 0),
-  piecesPerSet: Number(r.pieces_per_set ?? 1) || 1,
+  estPrice: nonNeg(r.est_price),
+  piecesPerSet: Math.max(1, Math.round(num(r.pieces_per_set, 1)) || 1),
   notes: r.notes ?? '', updatedAt: r.updated_at ?? '', updatedBy: r.updated_by ?? '',
+});
+/** Normalise an item before saving so DB/demo never hold negative or
+ *  fractional-set values, whichever form produced it. */
+const sanitizeItem = (i: Item): Item => ({
+  ...i,
+  minQty: Math.max(0, num(i.minQty)), availQty: num(i.availQty),
+  monthlyConsumption: Math.max(0, num(i.monthlyConsumption)),
+  leadMonths: Math.max(0, num(i.leadMonths)), qtyOnOrder: Math.max(0, num(i.qtyOnOrder)),
+  estPrice: Math.max(0, num(i.estPrice)),
+  piecesPerSet: Math.max(1, Math.round(num(i.piecesPerSet, 1)) || 1),
 });
 const toRow = (i: Item) => ({
   id: i.id, sno: i.sno, line: i.line, station: i.station, description: i.description,
@@ -48,8 +63,8 @@ const toRow = (i: Item) => ({
   monthly_consumption: i.monthlyConsumption, lead_months: i.leadMonths,
   qty_on_order: i.qtyOnOrder, pr_number: i.prNumber || null, pr_date: i.prDate || null,
   po_number: i.poNumber || null, po_date: i.poDate || null,
-  expected_date: i.expectedDate || null, est_price: i.estPrice ?? 0,
-  pieces_per_set: i.piecesPerSet || 1, notes: i.notes,
+  expected_date: i.expectedDate || null, est_price: Math.max(0, num(i.estPrice)),
+  pieces_per_set: Math.max(1, Math.round(num(i.piecesPerSet, 1)) || 1), notes: i.notes,
   updated_at: new Date().toISOString(), updated_by: i.updatedBy ?? '',
 });
 // Update6 fallback: until the monthly_consumption column is added in Supabase
@@ -112,7 +127,7 @@ export async function loadAll(): Promise<{
 }> {
   if (DEMO_MODE) {
     return {
-      items: lsGet<Item[]>(LS_ITEMS, SEED_ITEMS),
+      items: lsGet<Item[]>(LS_ITEMS, SEED_ITEMS).map(sanitizeItem),
       movements: lsGet<Movement[]>(LS_MOVES, []),
       movementsError: '',
       settings: lsGet<Settings>(LS_SETTINGS, DEFAULT_SETTINGS),
@@ -259,7 +274,7 @@ export async function submitEntry(
 }
 
 const DIFF_FIELDS: [keyof Item, string][] = [
-  ['description', 'name'], ['line', 'line'], ['station', 'station'],
+  ['description', 'name'], ['line', 'line'], ['station', 'station'], ['type', 'type'],
   ['availQty', 'avail'], ['minQty', 'min'], ['monthlyConsumption', 'consumption/month'],
   ['leadMonths', 'lead months'], ['qtyOnOrder', 'qty on order'],
   ['prNumber', 'PR'], ['prDate', 'PR date'], ['poNumber', 'PO'], ['poDate', 'PO date'],
@@ -271,6 +286,8 @@ export async function saveItem(
   items: Item[], item: Item, movements: Movement[] = [],
   opts: { reporter?: string; remark?: string } = {},
 ): Promise<{ items: Item[]; movements: Movement[] }> {
+  const reporter = opts.reporter ?? 'Aviral';
+  item = { ...sanitizeItem(item), updatedAt: new Date().toISOString(), updatedBy: reporter };
   const prev = items.find((i) => i.id === item.id);
   const next = prev ? items.map((i) => (i.id === item.id ? item : i)) : [...items, item];
   // Build a human-readable change summary so admin edits, PR/PO updates and
@@ -294,7 +311,7 @@ export async function saveItem(
   const moveDraft: Omit<Movement, 'id' | 'createdAt'> = {
     itemId: item.id, itemName: item.description, line: item.line,
     oldQty: prev?.availQty ?? 0, newQty: item.availQty,
-    reporter: opts.reporter ?? item.updatedBy ?? 'Aviral', remark, kind: 'correction',
+    reporter, remark, kind: 'correction',
   };
   if (DEMO_MODE) {
     const move: Movement = { ...moveDraft, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
@@ -315,10 +332,20 @@ export async function saveItemsBulk(
 ): Promise<{ items: Item[]; movements: Movement[] }> {
   let curItems = items;
   let curMoves = movements;
-  for (const item of updated) {
-    const r = await saveItem(curItems, item, curMoves);
-    curItems = r.items;
-    curMoves = r.movements;
+  try {
+    for (const item of updated) {
+      const r = await saveItem(curItems, item, curMoves);
+      curItems = r.items;
+      curMoves = r.movements;
+    }
+  } catch (e) {
+    // Earlier rows already saved: hand partial state back so the caller can
+    // sync local state instead of re-saving (and re-logging) them on retry.
+    if (e instanceof Error) {
+      (e as Error & { partial?: { items: Item[]; movements: Movement[] } }).partial =
+        { items: curItems, movements: curMoves };
+    }
+    throw e;
   }
   return { items: curItems, movements: curMoves };
 }

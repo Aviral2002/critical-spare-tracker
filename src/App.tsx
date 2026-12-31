@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Item, MaterialRequest, Movement, NewMaterialRequest, RequestUrgency, Settings, Status } from './types';
-import { buildDigest, buildManagerBudgetDigest, budgetSummary, coverDays, fmtQty, fmtRupees, orderQtyLabel, orderValue, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, suggestedOrderSets, waLink, waShareLink, STATUS_ORDER } from './logic';
+import { buildDigest, buildManagerBudgetDigest, budgetSummary, coverDays, fmtQty, fmtRupees, orderQtyLabel, orderValue, piecesPerSetOf, prAgeing, reorderPoint, requestMessage, shortageMessage, statusOf, suggestedOrderQty, suggestedOrderSets, waLink, waShareLink, STATUS_ORDER } from './logic';
 import {
   initialLang, LANG_STORAGE_KEY, localizeError, makeT, movementKindLabel,
   requestStatusLabel, statusLabel, urgencyLabel, type Lang, type TFunction,
@@ -149,7 +149,7 @@ function PipelineLine({ item, showEmpty = false }: { item: Item; showEmpty?: boo
   const parts: string[] = [];
   if (item.prNumber) parts.push(t('pipelinePr', { value: item.prNumber }));
   if (item.poNumber) parts.push(t('pipelinePo', { value: item.poNumber }));
-  if (item.qtyOnOrder > 0) parts.push(t('onOrder', { qty: item.qtyOnOrder }));
+  if (item.qtyOnOrder > 0) parts.push(t('onOrder', { qty: piecesPerSetOf(item) > 1 ? `${item.qtyOnOrder} ${t('pieces')}` : item.qtyOnOrder }));
   if (item.expectedDate) parts.push(t('expectedOn', { date: fmtDate(item.expectedDate) }));
   const ageing = prAgeing(item, lang);
   if (!parts.length && !ageing) return showEmpty ? <span className="muted">{t('noPipeline')}</span> : <>—</>;
@@ -266,12 +266,6 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlocked, tab]);
 
-  const counts = useMemo(() => {
-    const c: Record<Status, number> = { OK: 0, 'ORDER NOW': 0, CRITICAL: 0, STOCKOUT: 0 };
-    items.forEach((i) => { c[statusOf(i)] += 1; });
-    return c;
-  }, [items]);
-
   if (!unlocked) {
     return (
       <div className="gate">
@@ -365,7 +359,16 @@ function AppInner() {
           }}
           onRejectRequest={async (request, note) => setRequests(await rejectRequest(requests, request, note))}
           onSaveItem={async (item) => { const r = await saveItem(items, item, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
-          onSaveItems={async (updated) => { const r = await saveItemsBulk(items, updated, movements); setItems(r.items); setMovements(r.movements); setMovementsError(''); }}
+          onSaveItems={async (updated) => {
+            try {
+              const r = await saveItemsBulk(items, updated, movements);
+              setItems(r.items); setMovements(r.movements); setMovementsError('');
+            } catch (e) {
+              const partial = (e as { partial?: { items: Item[]; movements: Movement[] } }).partial;
+              if (partial) { setItems(partial.items); setMovements(partial.movements); }
+              throw e;
+            }
+          }}
           onReceive={async (itemId, qty) => {
             const r = await receiveStock(items, movements, itemId, qty, 'Aviral');
             setItems(r.items); setMovements(r.movements);
@@ -446,8 +449,8 @@ function ReportTab({ items, onSubmit, onRequest }: {
     const q = selected && unit === 'sets' && (selected.piecesPerSet || 1) > 1
       ? rawQ * selected.piecesPerSet : rawQ;
     if (!itemId) return setErr(t('errSelectItem'));
-    if (qty === '' || Number.isNaN(q) || q < 0) return setErr(t('errQtyRemaining'));
-    if (!reporter.trim()) return setErr('Enter your name.');
+    if (qty === '' || Number.isNaN(rawQ) || rawQ < 0 || !Number.isInteger(rawQ)) return setErr(t('errQtyRemaining'));
+    if (!reporter.trim()) return setErr(t('errName'));
     setBusy(true);
     try {
       localStorage.setItem('cst-reporter', reporter.trim());
@@ -481,7 +484,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
       return setReqErr(t('errQtyNeeded'));
     }
     const consumption = Number(reqConsumption);
-    if (reqConsumption === '' || Number.isNaN(consumption) || consumption < 1) {
+    if (reqConsumption === '' || Number.isNaN(consumption) || consumption <= 0) {
       return setReqErr(t('errMonthlyConsumption'));
     }
     if (!reporter.trim()) return setReqErr(t('errName'));
@@ -513,18 +516,18 @@ function ReportTab({ items, onSubmit, onRequest }: {
       {showSuggestions && (
         <ItemSuggestionList
           items={suggestions} onPick={pickExisting}
-          emptyText={`No items match “${search.trim()}”`}
+          emptyText={t('noMatch', { search: search.trim() })}
         />
       )}
       <label>{t('line')}
-        <select value={line} onChange={(e) => { setLine(e.target.value); setItemId(''); }}>
+        <select value={line} onChange={(e) => { setLine(e.target.value); setItemId(''); setUnit('pieces'); setQty(''); setDone(null); }}>
           <option value="">{t('allLines')}</option>
           {lines.map((l) => <option key={l} value={l}>{l}</option>)}
         </select>
       </label>
       {!showSuggestions && !requestOpen && (
         <label>{t('item')}
-          <select value={itemId} onChange={(e) => setItemId(e.target.value)} size={Math.min(8, Math.max(3, visible.length))}>
+          <select value={itemId} onChange={(e) => { setItemId(e.target.value); setUnit('pieces'); setQty(''); setDone(null); }} size={Math.min(8, Math.max(3, visible.length))}>
             <option value="">{t('selectItem')}</option>
             {visible.map((i) => (
               <option key={i.id} value={i.id}>
@@ -631,7 +634,7 @@ function ReportTab({ items, onSubmit, onRequest }: {
           {selected && (selected.piecesPerSet || 1) > 1 && (
             <div className="row unit-row">
               <UnitToggle unit={unit} onChange={setUnit} />
-              <span className="muted small">{t('setInfo', { pcs: selected.piecesPerSet, price: fmtRupees(selected.estPrice) })}</span>
+              <span className="muted small">{selected.estPrice > 0 ? t('setInfo', { pcs: selected.piecesPerSet, price: fmtRupees(selected.estPrice) }) : t('setInfoNoPrice', { pcs: selected.piecesPerSet })}</span>
             </div>
           )}
           <div className="row">
@@ -674,7 +677,7 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
   onReceive: (itemId: string, qty: number) => Promise<void>;
 }) {
   const { lang, t } = useLang();
-  const lines = useMemo(() => [...new Set(items.map((i) => i.line))].sort(), [items]);
+  const lines = useMemo(() => [...new Set(items.map((i) => i.line).filter(Boolean))].sort(), [items]);
   const [line, setLine] = useState('');
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
@@ -810,7 +813,11 @@ function DashboardTab({ items, adminUnlocked, onSaveItem, onReceive }: {
                     : <>{i.availQty} / {i.minQty}</>}
                   {coverDays(i) !== null && <><br /><span className="muted small">{t('coverDays', { days: coverDays(i)! })}</span></>}
                 </td>
-                <td data-label={t('colReorder')}>{fmtQty(reorderPoint(i))}</td>
+                <td data-label={t('colReorder')}>
+                  {unit === 'sets' && (i.piecesPerSet || 1) > 1
+                    ? <>{fmtQty(reorderPoint(i) / i.piecesPerSet)} {t('sets')}<br /><span className="muted small">{fmtQty(reorderPoint(i))} {t('pieces')}</span></>
+                    : fmtQty(reorderPoint(i))}
+                </td>
                 <td data-label={t('colStatus')}><StatusPill status={statusOf(i)} /></td>
                 <td data-label={t('colOrderQty')}>
                   {suggestedOrderQty(i)
@@ -886,7 +893,7 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
               {t('colOrderQty')}: {suggestedOrderQty(item) ? orderQtyLabel(item, lang) : '—'}
             </p>
             {(item.piecesPerSet || 1) > 1 && (
-              <p className="small muted">{t('setInfo', { pcs: item.piecesPerSet, price: fmtRupees(item.estPrice) })}</p>
+              <p className="small muted">{item.estPrice > 0 ? t('setInfo', { pcs: item.piecesPerSet, price: fmtRupees(item.estPrice) }) : t('setInfoNoPrice', { pcs: item.piecesPerSet })}</p>
             )}
             <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={item} showEmpty /></p>
             {item.estPrice > 0 && (
@@ -910,7 +917,7 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
             </div>
             {pps > 1 && (
               <div className="row unit-row"><UnitToggle unit={unit} onChange={setUnit} />
-                <span className="muted small">{t('setInfo', { pcs: pps, price: fmtRupees(draft.estPrice) })}</span></div>
+                <span className="muted small">{draft.estPrice > 0 ? t('setInfo', { pcs: pps, price: fmtRupees(draft.estPrice) }) : t('setInfoNoPrice', { pcs: pps })}</span></div>
             )}
             <div className="grid2">
               <label>{t('availQty')}<NumInput value={inUnit(draft.availQty)} onChange={(n) => setDraft({ ...draft, availQty: fromUnit(n) })} /></label>
@@ -919,7 +926,7 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
               <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
               <label>{t('qtyOnOrder')}<NumInput value={inUnit(draft.qtyOnOrder)} onChange={(n) => setDraft({ ...draft, qtyOnOrder: fromUnit(n) })} /></label>
               <label>{t('piecesPerSet')}<NumInput value={draft.piecesPerSet ?? 1} onChange={(n) => setDraft({ ...draft, piecesPerSet: Math.max(1, Math.round(n) || 1) })} /></label>
-              <label>{pps > 1 ? t('estPricePerSet') : t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: n })} /></label>
+              <label>{pps > 1 ? t('estPricePerSet') : t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: Math.max(0, n) })} /></label>
               <label>{t('expectedDelivery')}<input type="date" value={draft.expectedDate} onChange={(e) => setDraft({ ...draft, expectedDate: e.target.value })} /></label>
               <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
               <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
@@ -931,6 +938,7 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
             <p className="small"><strong>{t('colPipeline')}:</strong> <PipelineLine item={draft} showEmpty /></p>
             <button type="button" className="btn primary big" disabled={busy} onClick={async () => {
               if (!draft.description.trim()) return setMsg(t('errNameRequired'));
+              if (!draft.line.trim()) return setMsg(t('errLine'));
               const clean = { ...draft, description: draft.description.trim(), line: draft.line.trim(), station: draft.station.trim() };
               setDraft(clean);
               setBusy(true);
@@ -944,8 +952,9 @@ function ItemDetailModal({ item, lines, adminUnlocked, onClose, onSaveItem, onRe
             <div className="row">
               <NumTextInput className="grow" placeholder={t('qtyReceived')} value={receiveQty} onChange={setReceiveQty} />
               <button type="button" className="btn" disabled={busy} onClick={async () => {
-                const q = Number(receiveQty);
-                if (!q || q <= 0) return setMsg(t('errReceivedQty'));
+                const entered = Number(receiveQty);
+                if (!entered || entered <= 0) return setMsg(t('errReceivedQty'));
+                const q = fromUnit(entered); // sets -> pieces when toggle is on Sets
                 setBusy(true);
                 try {
                   await onReceive(draft.id, q);
@@ -1120,6 +1129,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
   const [draft, setDraft] = useState<Item | null>(null);
   const [receiveQty, setReceiveQty] = useState('');
   const [msg, setMsg] = useState('');
+  const [unit, setUnit] = useState<Unit>('pieces');
   const [review, setReview] = useState(settings);
 
   useEffect(() => setReview(settings), [settings]);
@@ -1143,10 +1153,15 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
   }
 
   const ageing = items.filter((i) => prAgeing(i, lang));
+  const pps = draft?.piecesPerSet || 1;
+  const inUnit = (pcs: number) => (unit === 'sets' && pps > 1 ? pcs / pps : pcs);
+  const fromUnit = (n: number) => (unit === 'sets' && pps > 1 ? Math.round(n * pps) : n);
 
   function pick(id: string) {
+    setUnit('pieces');
     setSelectedId(id);
     setDraft(items.find((i) => i.id === id) ?? null);
+    setReceiveQty('');
     setMsg('');
   }
 
@@ -1191,7 +1206,10 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
             <input type="date" value={review.nextReview} onChange={(e) => setReview({ ...review, nextReview: e.target.value })} />
           </label>
         </div>
-        <button className="btn" onClick={async () => { await onSaveSettings(review); setMsg(t('reviewSaved')); }}>{t('saveReviewDates')}</button>
+        <button className="btn" onClick={async () => {
+          try { await onSaveSettings(review); setMsg(t('reviewSaved')); }
+          catch (e) { setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed')); }
+        }}>{t('saveReviewDates')}</button>
       </div>
 
       <label>{t('searchItemToEdit')}
@@ -1225,8 +1243,12 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
       }}>{t('addNewItem')}</button>
 
       {draft && (
-        <div className="card">
+        <div className="card" key={draft.id}>
           <strong>{draft.id}</strong>
+          {pps > 1 && (
+            <div className="row unit-row"><UnitToggle unit={unit} onChange={setUnit} />
+              <span className="muted small">{draft.estPrice > 0 ? t('setInfo', { pcs: pps, price: fmtRupees(draft.estPrice) }) : t('setInfoNoPrice', { pcs: pps })}</span></div>
+          )}
           <div className="grid2">
             <label>{t('line')}<input value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} /></label>
             <label>{t('station')}<input value={draft.station} onChange={(e) => setDraft({ ...draft, station: e.target.value })} /></label>
@@ -1237,13 +1259,13 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
                 <option value="Non-Standard">{lang === 'hi' ? 'गैर-मानक (Non-Standard)' : 'Non-Standard'}</option>
               </select>
             </label>
-            <label>{t('minQty')}<NumInput value={draft.minQty} onChange={(n) => setDraft({ ...draft, minQty: n })} /></label>
-            <label>{t('availQty')}<NumInput value={draft.availQty} onChange={(n) => setDraft({ ...draft, availQty: n })} /></label>
+            <label>{t('minQty')}<NumInput value={inUnit(draft.minQty)} onChange={(n) => setDraft({ ...draft, minQty: fromUnit(n) })} /></label>
+            <label>{t('availQty')}<NumInput value={inUnit(draft.availQty)} onChange={(n) => setDraft({ ...draft, availQty: fromUnit(n) })} /></label>
             <ConsumptionFields value={draft.monthlyConsumption} onChange={(n) => setDraft({ ...draft, monthlyConsumption: n })} />
             <label>{t('leadMonths')}<NumInput value={draft.leadMonths} onChange={(n) => setDraft({ ...draft, leadMonths: n })} /></label>
-            <label>{t('qtyOnOrder')}<NumInput value={draft.qtyOnOrder} onChange={(n) => setDraft({ ...draft, qtyOnOrder: n })} /></label>
+            <label>{t('qtyOnOrder')}<NumInput value={inUnit(draft.qtyOnOrder)} onChange={(n) => setDraft({ ...draft, qtyOnOrder: fromUnit(n) })} /></label>
             <label>{t('piecesPerSet')}<NumInput value={draft.piecesPerSet ?? 1} onChange={(n) => setDraft({ ...draft, piecesPerSet: Math.max(1, Math.round(n) || 1) })} /></label>
-            <label>{(draft.piecesPerSet || 1) > 1 ? t('estPricePerSet') : t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: n })} /></label>
+            <label>{(draft.piecesPerSet || 1) > 1 ? t('estPricePerSet') : t('estPrice')}<NumInput value={draft.estPrice ?? 0} onChange={(n) => setDraft({ ...draft, estPrice: Math.max(0, n) })} /></label>
             <label>{t('prNumber')}<input value={draft.prNumber} onChange={(e) => setDraft({ ...draft, prNumber: e.target.value })} /></label>
             <label>{t('prDate')}<input type="date" value={draft.prDate} onChange={(e) => setDraft({ ...draft, prDate: e.target.value })} /></label>
             <label>{t('poNumber')}<input value={draft.poNumber} onChange={(e) => setDraft({ ...draft, poNumber: e.target.value })} /></label>
@@ -1254,6 +1276,7 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           <p className="muted small">{t('draftSummary', { reorder: fmtQty(reorderPoint(draft)), status: statusLabel(lang, statusOf(draft)), qty: orderQtyLabel(draft, lang) })}</p>
           <button className="btn primary" onClick={async () => {
             if (!draft.description.trim()) { setMsg(t('errNameRequired')); return; }
+            if (!draft.line.trim()) { setMsg(t('errLine')); return; }
             const clean = { ...draft, description: draft.description.trim(), line: draft.line.trim(), station: draft.station.trim() };
             setDraft(clean);
             try { await onSaveItem(clean); setMsg(t('itemSaved', { id: clean.id })); }
@@ -1265,11 +1288,16 @@ function AdminTab({ items, settings, requests, requestsError, adminUnlocked, onA
           <div className="row">
             <NumTextInput className="grow" placeholder={t('qtyReceived')} value={receiveQty} onChange={setReceiveQty} />
             <button className="btn" onClick={async () => {
-              const q = Number(receiveQty);
-              if (!q || q <= 0) return setMsg(t('errReceivedQty'));
-              await onReceive(draft.id, q);
-              setDraft({ ...draft, availQty: draft.availQty + q, qtyOnOrder: Math.max(0, draft.qtyOnOrder - q) });
-              setReceiveQty(''); setMsg(t('receivedMsg', { qty: q, description: draft.description }));
+              const entered = Number(receiveQty);
+              if (!entered || entered <= 0) return setMsg(t('errReceivedQty'));
+              const q = fromUnit(entered); // sets -> pieces when toggle is on Sets
+              try {
+                await onReceive(draft.id, q);
+                setDraft({ ...draft, availQty: draft.availQty + q, qtyOnOrder: Math.max(0, draft.qtyOnOrder - q) });
+                setReceiveQty(''); setMsg(t('receivedMsg', { qty: q, description: draft.description }));
+              } catch (e) {
+                setMsg(e instanceof Error ? localizeError(lang, e.message) : t('saveFailed'));
+              }
             }}>{t('receive')}</button>
           </div>
         </div>
